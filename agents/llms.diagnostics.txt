@@ -1,0 +1,82 @@
+# sinwan-compiler — diagnostics
+
+> Source: src/diagnostics.ts · Import: `sinwan-compiler` (`formatDiagnostic`, `DiagnosticCode`, `DiagnosticHandler`, `SinwanDiagnostic`; `Reporter`, `warnDiagnostic`, `createReporter` are internal) · Types: dist/diagnostics.d.ts
+
+## Purpose
+
+The channel for compiler warnings (`SW1xx`): JSX that compiles but misbehaves at runtime. Each has a stable code, a `file:line:column` location and a hint. The list of codes and their fixes is in sinwan's `DIAGNOSTICS.md` (`node_modules/sinwan/DIAGNOSTICS.md`).
+
+## API
+
+### `type DiagnosticCode` — public
+
+`"SW101" | "SW102" | "SW103" | "SW104" | "SW105" | "SW106" | "SW110" | "SW111" | "SW112" | "SW113"`:
+
+| Code | Reported when (only with `dev`, except as noted) | Rule |
+| --- | --- | --- |
+| SW101 | a zero-argument arrow on a component prop (`content={() => …}`) other than `on…`, `children`, `ref` | llms.lint-jsx.txt |
+| SW102 | `when` on `Show`/`Match`/`Key` builds a new object or array | llms.lint-jsx.txt |
+| SW103 | `value`/`checked`/`open` set to `undefined` on a component | llms.lint-jsx.txt |
+| SW104 | an `Index` item used as a value (`item + 1`, `item.name`) | llms.lint-jsx.txt |
+| SW105 | `For`/`Index`/`Virtual` children that are not a render function | llms.lint-jsx.txt |
+| SW106 | an inline zero-argument `Dynamic` component | llms.lint-jsx.txt |
+| SW110 | a `const` in a component body snapshots a reactive read used in JSX (`derivedLocals` off) | llms.reactive-wrap.txt |
+| SW111 | a promoted derived local used as a setup `if` test (`derivedLocals` on) | llms.reactive-wrap.txt |
+| SW112 | template hoisting failed unexpectedly (not for the intentional skips: spreads, component tags inside native trees) | llms.transform.txt |
+| SW113 | `${…}` inside a quoted `style` string (any mode) | llms.transform.txt |
+
+### `interface SinwanDiagnostic` — public (type)
+
+`{ code, message, hint, file, line, column }` (1-based line and column).
+
+### `type DiagnosticHandler` — public (type)
+
+`(diagnostic: SinwanDiagnostic) => void`: `TransformOptions.onDiagnostic`.
+
+### `formatDiagnostic(diagnostic): string` — public
+
+`[Sinwan] file:line:column CODE: message` then the hint on the next line, indented.
+
+### `warnDiagnostic(diagnostic): void` — internal
+
+The default handler: `console.warn(formatDiagnostic(d))`.
+
+### `type Reporter`, `createReporter(source, file, handler): Reporter` — internal
+
+A reporter for one file: `report(code, offset, message, hint)` turns a source offset into line/column and skips codes silenced by a `sinwan-ignore` comment.
+
+## How it works
+
+`sinwan-ignore` in a comment on the reported line or the line above silences diagnostics: `/* sinwan-ignore SW101 */` (or `// sinwan-ignore SW101 SW103`) for those codes, `sinwan-ignore` alone for all.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { formatDiagnostic, transformJSX, type SinwanDiagnostic } from "sinwan-compiler";
+
+const found: SinwanDiagnostic[] = [];
+const source = `import { Gate } from "./gate";
+export function Page() {
+  return <main>
+    <Gate content={() => <p>loading</p>} />
+    {/* sinwan-ignore SW101 */}
+    <Gate content={() => <p>on purpose</p>} />
+  </main>;
+}`;
+transformJSX(source, "/app/Page.tsx", { dev: true, onDiagnostic: (d) => found.push(d) });
+console.log(found.map((d) => `${d.code} ${d.line}:${d.column}`)); // [ "SW101 4:20" ]
+console.log(formatDiagnostic(found[0]!).split("\n")[0]);
+// [Sinwan] /app/Page.tsx:4:20 SW101: <Gate content={() => …}>: a zero-argument function on a component prop is read as a getter, so the component receives its return value, not the function.
+```
+
+## Pitfalls
+
+- The lint rules (SW101–SW106) and SW112 run only with `dev: true` (the plugins' default outside production).
+- Fix the cause rather than silencing: each code's fix is in `DIAGNOSTICS.md`.
+- Before 1.5.1, SW112 also fired for every native spread (`<div {...props}>`), with a hint to report it.
+
+## Related
+
+- llms.lint-jsx.txt — SW101–SW106
+- llms.reactive-wrap.txt — SW110, SW111

@@ -1,0 +1,47 @@
+# sinwan-compiler/image — runtime-guard
+
+> Source: src/image/runtime-guard.ts · Import: `sinwan-compiler/image` (`BUN_ONLY_IMAGE_MESSAGE`, `BunOnlyImageError` also from `sinwan-compiler`) · Types: dist/image/runtime-guard.d.ts
+
+## Purpose
+
+The check that the image pipeline runs on Bun (`Bun.Image`), with one clear error everywhere else (Node, Vite on Node).
+
+## API
+
+### `hasBunImage(scope?: object): boolean` — public
+
+Whether `scope` (default `globalThis`) has `Bun.Image`.
+
+### `assertBunImageRuntime(scope?: object): void` — public
+
+Throws `BunOnlyImageError` without it.
+
+### `class BunOnlyImageError`, `BUN_ONLY_IMAGE_MESSAGE` — public
+
+`name = "BunOnlyImageError"`; the default message (`[sinwan/image] Image optimization requires the Bun runtime (Bun >= 1.4).` …) says that runtime sources with a CDN `loader` work on Node and other runtimes, and how to run on Bun (`bunx --bun vite` for Vite). The compiler throws it with its own message for a static `<Img>` source compiled for another host (image/llms.transform-pass.txt).
+
+## How it works
+
+A property check on `scope.Bun`.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { assertBunImageRuntime, BunOnlyImageError, hasBunImage } from "sinwan-compiler/image";
+
+console.log(hasBunImage()); // true
+try {
+  assertBunImageRuntime({}); // a scope without Bun, as on Node
+} catch (error) {
+  console.log(error instanceof BunOnlyImageError, (error as Error).name); // true BunOnlyImageError
+}
+```
+
+## Pitfalls
+
+- Vite on Node: start it with `bunx --bun vite` to use build-time images.
+
+## Related
+
+- image/llms.transform-pass.txt

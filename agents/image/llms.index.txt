@@ -1,0 +1,44 @@
+# sinwan-compiler/image — index
+
+> Source: src/image/index.ts · Import: `sinwan-compiler/image` · Types: dist/image/index.d.ts
+
+## Purpose
+
+The Bun-native `<Img>` pipeline, for the bundler plugins and your server: configuration, variant planning, `Bun.Image` encoding, the disk cache, the asset modules behind `?sinwan-img=` imports, and the on-demand handler for runtime sources. The compile step (finding `<Img>` in JSX) is in the main entry (`transformJSX({ images })`, image/llms.transform-pass.txt). The runtime component is sinwan's `<Img>` (sinwan: image/llms.index.txt).
+
+## API
+
+| Export | Doc |
+| --- | --- |
+| `BUN_ONLY_IMAGE_MESSAGE`, `BunOnlyImageError`, `assertBunImageRuntime`, `hasBunImage` | image/llms.runtime-guard.txt |
+| `BUILD_OPTION_NAMES`, `DEFAULT_DENSITIES`, `DEFAULT_DEVICE_SIZES`, `DEFAULT_IMAGE_SIZES`, `DEFAULT_QUALITY`, `IMAGE_FITS`, `IMAGE_FORMATS`, `IMAGE_PLACEHOLDERS`, `ImageOptionsError`, `isOptimizableImage`, `parseAspectRatio`, `resolveImageConfig`, `validateBuildOptions`, `ImageBuildOptions`, `ImageConfig`, `ImageFit`, `ImageFormat`, `ImagePlaceholder`, `OutputFormat`, `RemotePattern` | image/llms.options.txt |
+| `DEFAULT_FIT`, `boxSize`, `pixelSize`, `planImage`, `resolveOutputFormat`, `ImagePlan`, `PlannedVariant`, `Size` | image/llms.plan.txt |
+| `AVIF_UNSUPPORTED_MESSAGE`, `FORMAT_EXTENSION`, `FORMAT_MIME`, `ImageBuildError`, `canEncodeAvif`, `createPlaceholder`, `encodeVariant`, `readSourceInfo`, `EncodeTarget`, `SourceInfo` | image/llms.pipeline.txt |
+| `ImageCache`, `PIPELINE_VERSION`, `imageCacheFor`, `sha256` | image/llms.cache.txt |
+| `IMAGE_FILE_PATTERN`, `IMAGE_FILE_PREFIX`, `IMAGE_QUERY_PARAM`, `IMAGE_QUERY_PATTERN`, `parseImageQuery`, `withImageQuery` | image/llms.query.txt |
+| `generateAssetModule`, `loadImageModule`, `optimizeImage`, `OptimizedImage` | image/llms.load-module.txt |
+| `DEFAULT_IMAGE_PATH`, `createImageHandler`, `matchesRemotePattern`, `negotiateFormat`, `ImageHandler` | image/llms.handler.txt |
+
+## How it works
+
+Build time: `<Img src="./hero.jpg">` → the compiler adds a `?sinwan-img=` import → bun-plugin-sinwan calls `loadImageModule` → an `ImageAsset` module with hashed variant files. Request time: `<Img src={url}>` → the runtime builds `/_sinwan/image?url=…&w=…&q=…` URLs → `createImageHandler` resizes on demand. Both share the plan, the pipeline and the cache.
+
+## Examples
+
+```ts
+// server.ts — Bun
+import { createImageHandler, DEFAULT_IMAGE_PATH } from "sinwan-compiler/image";
+
+const images = createImageHandler({ root: process.cwd(), quality: 75 });
+// Bun.serve({ routes: { [DEFAULT_IMAGE_PATH]: images, "/*": app } });
+console.log(DEFAULT_IMAGE_PATH, typeof images); // /_sinwan/image function
+```
+
+## Pitfalls
+
+- Everything that encodes needs Bun (`Bun.Image`); on other runtimes use runtime sources with a CDN `loader`.
+
+## Related
+
+- image/llms.transform-pass.txt — the compile step
+- sinwan: image/llms.index.txt — the `<Img>` component

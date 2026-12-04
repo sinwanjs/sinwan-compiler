@@ -80,14 +80,16 @@ Tracked imports:
 
 | Module              | Names                          |
 | ------------------- | ------------------------------ |
-| `sinway`      | `createMutable`, `createStore` |
+| `sinway`      | `createMutable`, `createStore`, `persistStore` |
 | `sinwan/reactivity` | `signal`, `computed`           |
-| `sinwan/react`      | `useState`                     |
+| `sinwan/react`      | `useState`, `useReducer`, `useOptimistic`, `useTransition`, `useActionState`, `useDeferredValue`, `useSyncExternalStore`, `useFormStatus` |
 | `sinwan/hook`       | `useFetch`                     |
+| `sinwan-router`     | `useRouter`, `createRouter`, `useParams`, `useSearchParams` (property reads, like stores) |
 
 Reads the compiler wraps:
 
-- Store / mutable fields: `state.name`, destructured `const { name } = state`
+- Store / mutable fields: `state.name`, destructured `const { name } = state`, `api.store.name` (the third element of `createStore`)
+- Items of a store list in a render callback: `<For each={state.todos}>{(t) => t.title}</For>`, `state.todos.map((t) => t.title)` (not for lists from props or signals)
 - Signals and computeds: `count.value`, including `count.value?.n` and `count.value!.n`
 - `useState` getters: `count()`
 - Zero-arity getters **returned from another hook**: `{count()}`, `{counter()}`, `{api.count()}`. Local helpers (`greet()`), calls with arguments (`format("x")`), and event attributes (`onclick={make()}`) stay eager.

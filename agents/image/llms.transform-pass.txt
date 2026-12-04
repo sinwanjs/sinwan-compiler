@@ -1,0 +1,62 @@
+# sinwan-compiler/image — transform-pass
+
+> Source: src/image/transform-pass.ts · Import: `sinwan-compiler` (`rewriteImageElements`, `IMAGE_MODULE`, `ImageTransformError`, `ImageHost`, `ImageTransformOptions`) · Types: dist/image/transform-pass.d.ts
+
+## Purpose
+
+The compile step of `<Img>` (sinwan: image/llms.img.txt). It finds `<Img>` elements imported from `sinwan/image` and splits them by `src`:
+
+- **Static source** — a string literal path (`src="./hero.jpg"`, `src="/photos/team.jpg"`) or a default import of an image file (`import hero from "./hero.jpg"`): rewritten to `import _$sinwanImg0 from "./hero.jpg?sinwan-img=<options>"` and `src={_$sinwanImg0}`, so the bundler produces the optimized files at build time (image/llms.load-module.txt).
+- **Runtime source** — any other expression (`src={product.photo}`), and remote or inline literals (`https://…`, `//…`, `data:`): left as is, for the runtime loader and the on-demand handler (image/llms.handler.txt).
+
+## API
+
+### `rewriteImageElements(ast, code, filename, options?): number` — public
+
+Mutates the AST, returns how many `<Img>` elements it found. Throws:
+
+- `BunOnlyImageError` for a static source when `options.host` is not `"bun"` (default `"other"`): `"vite"` (Vite on Node) gets a `bunx --bun vite` hint;
+- `ImageTransformError` (`name = "ImageTransformError"`, message `file:line:column: …`) when a static source is not optimizable (SVG, GIF: add `unoptimized`), or a build prop (`width`, `height`, `quality`, `format`, `fit`, `sizes`, `densities`, `placeholder`, `aspectRatio`) is not a literal or not valid.
+
+`unoptimized` (or `unoptimized={true}`) leaves the element alone. `IMAGE_MODULE = "sinwan/image"`.
+
+### `type ImageHost`, `interface ImageTransformOptions` — public
+
+`"bun" | "vite" | "other"`; `{ host: ImageHost }`: `TransformOptions.images` (llms.transform.txt). bun-plugin-sinwan passes `"bun"`; vite-plugin-sinwan passes `"bun"` when Vite runs on Bun, `"vite"` otherwise.
+
+## How it works
+
+Aliased imports of `Img` are followed; identical sources with identical options share one import. Option values are validated with `validateBuildOptions` (image/llms.options.txt).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX, ImageTransformError } from "sinwan-compiler";
+
+const source = `import { Img } from "sinwan/image";
+export function Hero(props: { photo: string }) {
+  return <section>
+    <Img src="./hero.jpg" alt="Shop" width={1200} priority />
+    <Img src={props.photo} alt="Product" width={160} />
+  </section>;
+}`;
+const { code } = transformJSX(source, "/app/Hero.tsx", { images: { host: "bun" } });
+console.log(code.match(/import _\$sinwanImg0 from "(.*?)"/)?.[1]); // ./hero.jpg?sinwan-img=eyJ3aWR0aCI6MTIwMH0
+
+try {
+  transformJSX(`import { Img } from "sinwan/image"; export const A = (p: { w: number }) => <Img src="./a.jpg" alt="" width={p.w} />;`, "/app/A.tsx", { images: { host: "bun" } });
+} catch (error) {
+  console.log(error instanceof ImageTransformError); // true
+}
+```
+
+## Pitfalls
+
+- A literal `src` must exist at build time (in the app or its `public` folder); for URLs known only at runtime, pass an expression.
+- The build props of a static source must be literals (`width={1200}`, not `width={size}`).
+
+## Related
+
+- image/llms.query.txt — the specifier format
+- image/llms.runtime-guard.txt — `BunOnlyImageError`

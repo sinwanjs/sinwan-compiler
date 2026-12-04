@@ -6,6 +6,7 @@
  * and replaced with optimized template creation calls.
  */
 
+import { numericStyleValue } from "./style-units";
 import { autoWrapComponents } from "./auto-cc";
 import { rewriteLiveCcDestructure } from "./live-cc-destructure";
 import { wrapReactiveExpressions } from "./reactive-wrap";
@@ -34,8 +35,9 @@ export interface TransformOptions {
   analyzeMetadata?: Map<string, Map<string, Set<string>>>;
   /**
    * `<Img>` from `sinwan/image`: who bundles the output. Static sources are
-   * rewritten to `?sinwan-img=` asset imports when `host` is `"bun"`; any
-   * `<Img>` with another (or no) host throws `BunOnlyImageError`.
+   * rewritten to `?sinwan-img=` asset imports when `host` is `"bun"`; a static
+   * source with another (or no) host throws `BunOnlyImageError`. Runtime
+   * sources (`src={url}`) compile for any host.
    */
   images?: ImageTransformOptions;
   /**
@@ -87,6 +89,34 @@ export const COMPILER_TEMPLATE_SLOT_PROTOCOL = {
     return null;
   },
 };
+
+/**
+ * A hoist the transform skips on purpose (a native spread, a component tag
+ * met inside a native tree): the element renders through the runtime, and
+ * no SW112 is reported. Any other extraction error is reported in `dev`.
+ */
+export class HoistSkipped extends Error {
+  override name = "HoistSkipped";
+}
+
+/**
+ * A template extraction failed: report SW112 in `dev`, unless the skip is
+ * intentional (`HoistSkipped`). The element still renders, without a template.
+ */
+export function reportHoistFailure(
+  err: unknown,
+  dev: boolean | undefined,
+  report: Reporter,
+  offset: number | null | undefined,
+): void {
+  if (!dev || err instanceof HoistSkipped) return;
+  report(
+    "SW112",
+    offset,
+    `template hoisting skipped: ${(err as Error).message}`,
+    "The element still renders, without a hoisted template. Report it if the construct should be supported.",
+  );
+}
 
 /** Mutable counter threaded through extraction to avoid module-level state. */
 interface SlotCounter {
@@ -167,8 +197,16 @@ function htmlAttributeName(attrName: string): string {
   if (attrName === "defaultValue") return "value";
   if (attrName === "defaultChecked") return "checked";
   if (attrName === "htmlFor") return "for";
+  // `className` (the DOM property name) is an alias of `class`.
+  if (attrName === "className") return "class";
   return attrName;
 }
+
+/**
+ * Props that set the element's content as HTML. Never written into the
+ * template HTML: the runtime and the server renderers set the content.
+ */
+const HTML_CONTENT_PROPS = new Set(["innerHTML", "dangerouslySetInnerHTML"]);
 
 export function jsxAttrName(attr: t.Node): string | undefined {
   if (attr.type !== "JSXAttribute") return undefined;
@@ -216,7 +254,9 @@ function elementNeedsJsxEnhancer(node: t.JSXElement): boolean {
     case "select":
       return hasAttr(attrs, "defaultValue") || hasAttr(attrs, "value");
     case "textarea":
-      return hasAttr(attrs, "value");
+      // A dynamic defaultValue too: the enhancer writes it as the textarea's
+      // content on the server (a `value` attribute would be ignored).
+      return hasAttr(attrs, "value") || attrIsExpression(attrs, "defaultValue");
     case "option":
       return hasAttr(attrs, "selected");
     case "form":
@@ -309,7 +349,7 @@ function serializeStyleValue(expr: t.Expression): string {
 
     let valueStr = "";
     if (t.isStringLiteral(val)) valueStr = val.value;
-    else if (t.isNumericLiteral(val)) valueStr = String(val.value);
+    else if (t.isNumericLiteral(val)) valueStr = numericStyleValue(name, Number(val.value));
     else if (t.isBooleanLiteral(val)) valueStr = String(val.value);
     if (valueStr === "") continue;
 
@@ -334,7 +374,7 @@ function elementToHtml(
   // elementToHtml with a component tag. Defensive guard kept for safety.
   const firstChar = tagName.charAt(0);
   if (firstChar && firstChar === firstChar.toUpperCase()) {
-    throw new Error("Cannot hoist element containing component calls");
+    throw new HoistSkipped("Cannot hoist element containing component calls");
   }
   const isVoid = VOID_ELEMENTS.has(tagName);
   let html = `<${tagName}`;
@@ -342,7 +382,7 @@ function elementToHtml(
 
   for (const attr of opening?.attributes ?? []) {
     if (attr.type === "JSXSpreadAttribute") {
-      throw new Error("Cannot hoist element with spread attributes");
+      throw new HoistSkipped("Cannot hoist element with spread attributes");
     }
     const attrName = jsxAttrName(attr);
     if (!attrName) continue;
@@ -362,6 +402,20 @@ function elementToHtml(
       continue;
     }
     const htmlName = htmlAttributeName(attrName);
+    if (HTML_CONTENT_PROPS.has(attrName)) {
+      // innerHTML / dangerouslySetInnerHTML: a slot, never an attribute.
+      let contentExpr: t.Expression | null = null;
+      if (attr.value?.type === "JSXExpressionContainer") {
+        // The parser rejects an empty attribute expression (`innerHTML={}`).
+        contentExpr = attr.value.expression as t.Expression;
+      } else if (attr.value?.type === "JSXText" || t.isStringLiteral(attr.value)) {
+        contentExpr = t.stringLiteral(attr.value.value);
+      }
+      if (contentExpr) {
+        slots.push({ path: [...path], type: "attr", name: attrName, expr: contentExpr });
+      }
+      continue;
+    }
     if (attr.value?.type === "JSXExpressionContainer") {
       const expr = attr.value.expression;
       if (expr.type === "JSXEmptyExpression") continue;
@@ -384,7 +438,7 @@ function elementToHtml(
       });
       // class / on* bind at runtime. Empty placeholders would be cloned on
       // every row. SSR inserts the attribute when this placeholder is absent.
-      if (attrName !== "class" && !attrName.startsWith("on")) {
+      if (htmlName !== "class" && !attrName.startsWith("on")) {
         html += ` ${htmlName}=""`;
       }
       continue;
@@ -707,14 +761,7 @@ export function transformJSX(
         // attributes, refs, member-expression tag names). But genuine compiler
         // bugs also land here and would be silently indistinguishable. In dev
         // mode, surface the reason so regressions are debuggable.
-        if (options.dev) {
-          report(
-            "SW112",
-            path.node.start,
-            `template hoisting skipped: ${(err as Error).message}`,
-            "The element still renders, without a hoisted template. Report it if the construct should be supported.",
-          );
-        }
+        reportHoistFailure(err, options.dev, report, path.node.start);
       }
     },
   });

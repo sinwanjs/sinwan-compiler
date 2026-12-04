@@ -1,0 +1,51 @@
+# sinwan-compiler/image — plan
+
+> Source: src/image/plan.ts · Import: `sinwan-compiler/image` · Types: dist/image/plan.d.ts
+
+## Purpose
+
+Decides which files to produce for one image: the rendered box, the pixel size of each variant, the descriptors (`1x 2x` or `640w 1080w …`) and the output format. No pixels are touched here.
+
+## API
+
+### `planImage(source: Size, options: ImageBuildOptions, config): ImagePlan` — public
+
+`config` needs `deviceSizes` and `quality`. Without `sizes`: one variant per density (`densities`, default `[1, 2]`) at `box × density`, descriptor `"1x"`, `"2x"`, never larger than the source. With `sizes`: one variant per device size up to the source width, descriptor `"640w"`… Returns `{ width, height, fit, format, variants: PlannedVariant[] }`; `PlannedVariant`: `{ width, height, format, quality, descriptor }`; `Size`: `{ width, height }`.
+
+### `boxSize(source, options): Size` — public
+
+The CSS box from `width`/`height`/`aspectRatio`; a missing side keeps the source's ratio.
+
+### `pixelSize(source, box, fit): Size` — public
+
+The pixels a fit produces for a box (`cover` scales to cover it, then crops; `contain`/`inside` to fit inside; `fill` stretches; `outside` covers without cropping).
+
+### `resolveOutputFormat(format?): OutputFormat` — public
+
+`"webp"` for `undefined` and `"auto"`, else the format. `DEFAULT_FIT` is `"cover"`.
+
+## How it works
+
+Integer rounding, duplicates removed, sizes clamped to the source so nothing is upscaled.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { planImage, boxSize, pixelSize, resolveImageConfig } from "sinwan-compiler/image";
+
+const config = resolveImageConfig({ root: "/app" });
+const plan = planImage({ width: 2400, height: 1600 }, { width: 600, format: "webp" }, config);
+console.log(plan.variants.map((v) => `${v.width}x${v.height} ${v.descriptor}`).join(", ")); // 600x400 1x, 1200x800 2x
+console.log(JSON.stringify(boxSize({ width: 2400, height: 1600 }, { width: 600 }))); // {"width":600,"height":400}
+console.log(JSON.stringify(pixelSize({ width: 2400, height: 1600 }, { width: 600, height: 600 }, "cover"))); // {"width":900,"height":600}
+```
+
+## Pitfalls
+
+- Before 1.5.1, `sizes` with `cover` gave widths one pixel off (751w for 750).
+- A source smaller than the asked size is not upscaled: the 2x variant of a 400 px box from a 500 px source is 500 px (still labelled `2x`), and a variant equal to another is dropped.
+
+## Related
+
+- image/llms.pipeline.txt — encoding the variants

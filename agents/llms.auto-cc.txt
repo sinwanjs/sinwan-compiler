@@ -1,0 +1,55 @@
+# sinwan-compiler — auto-cc
+
+> Source: src/auto-cc.ts · Import: `sinwan-compiler` (`autoWrapComponents`) · Types: dist/auto-cc.d.ts
+
+## Purpose
+
+Lets you write components as plain exported functions: `export function App() { return <h1/> }` is compiled to `export const App = cc(function App() {...})`, so it gets a component instance, live props and a display name. `transformJSX` runs it on every file.
+
+## API
+
+### `autoWrapComponents(ast: Node, filename?: string): boolean` — public
+
+Mutates an oxc/ESTree AST; returns `true` if it wrapped anything. A function is wrapped when it is:
+
+- **exported**: `export function`, `export const X = () =>`, `export default function`/arrow, or a top-level `function`/`const` exported through `export { X }` / `export { X as Name }` (the exported name uppercase);
+- **named with an uppercase letter** (or an anonymous default export);
+- **declared with 0 or 1 parameter**, not a generator;
+- **returning JSX** in its own body (not only in a nested helper; any `return` counts, `async` included);
+- not already `cc(...)` (or an alias of `cc`).
+
+`cc` is imported from `sinwan/component` when the module does not import it yet (from `sinwan` or `sinwan/component`). Type parameters and return types are kept.
+
+## How it works
+
+`export function X` becomes `export const X = cc(function X …)`. A `function X` exported through `export { X }` becomes `const X = cc(…)`, unless module code reads `X` before its declaration (a function declaration is hoisted, a `const` is not).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX } from "sinwan-compiler";
+
+const { code } = transformJSX(
+  `export function Header() { return <header>Shop</header>; }
+export const price = (n: number) => n * 2;
+function Card() { return <div />; }
+export { Card as Panel };`,
+  "/app/ui.tsx",
+  { hoist: false },
+);
+console.log(code.includes('import { cc } from "sinwan/component"')); // true
+console.log(code.includes("export const Header = cc(function Header()")); // true
+console.log(code.includes("const Card = cc(function Card()"), code.includes("export const price = (n: number) => n * 2")); // true true
+```
+
+## Pitfalls
+
+- **Not wrapped**: lowercase helpers, functions with 2+ parameters, functions that never return JSX, non-exported components, re-exports (`export { X } from "./x"`), components wrapped by something else (`export const M = memo(...)`). Wrap those with `cc(...)` yourself when they receive reactive props.
+- Importing a primitive under an alias of your component's name (`import { Item as ItemPrimitive }` next to `function Item …; export { Item }`) is fine: the import's names are not reads of your `Item`. Before 1.5.1 it was, and `Item` was left unwrapped.
+- A non-exported component used by a `cc` parent gets its reactive props as getters: wrap it in `cc` so its `props.x` reads stay live.
+
+## Related
+
+- llms.live-cc-destructure.txt — the next pass
+- sinwan: component/llms.create.txt — `cc`

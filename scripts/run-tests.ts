@@ -24,6 +24,14 @@ const files = [
   "transform-edges.test.ts",
   "analyze-config.test.ts",
   "diagnostics.test.ts",
+  "dom-props.test.ts",
+  "react-hooks.test.ts",
+  "agents-docs.test.ts",
+  "doc-findings.test.ts",
+  "sinway-stores.test.ts",
+  "router-sources.test.ts",
+  "auto-cc-import-alias.test.ts",
+  "static-prop-signal-value.test.ts",
 ].map((file) => path.join(testsDir, file));
 
 const result = Bun.spawnSync({

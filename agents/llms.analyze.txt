@@ -1,0 +1,80 @@
+# sinwan-compiler — analyze
+
+> Source: src/analyze.ts · Import: `sinwan-compiler` (`analyze`, `analyzeProject`, `analyzeModule`, `loadMetadata`, `AnalyzerCache`, `AnalyzeOptions`, `ModuleAnalysis`, `ProjectAnalysis`, `ImportedCallSite`, `ImportInfo`, `WorkspacesConfig`; `ReExport`, `loadWorkspacePackages` are internal) · Types: dist/analyze.d.ts
+
+## Purpose
+
+The cross-file analyzer: for each exported component, **which props ever receive a reactive value** from some caller anywhere in the project. Result shape: `file → export name → Set<prop>`. `transformJSX` then reads the other props once (no effect): `props.size` instead of `() => props.size`. The plugins keep it up to date in development (`AnalyzerCache`); production builds compute it once (`analyze`, the CLI, llms.cli.txt) and pass the JSON (`analyze: path`). `transformJSX` uses it for imported components' call sites and exported components' props.
+
+## API
+
+### `analyzeProject(options): ProjectAnalysis` — public
+
+Scans `root` (`extensions`, default `.tsx .ts .jsx .js`; or an in-memory `files` map: path → code, whose modules import each other), auto-wraps components like the transform, collects local and imported `<Child/>` call sites, resolves imports, and propagates until the sets stop growing. Options: `root`, `files?`, `extensions?`, `resolve?(source, fromFile)`, `tsConfigPath?`, `bunfigPath?`, `workspaces?`. Returns `{ modules: Map<file, ModuleAnalysis>, reactiveProps: Map<file, Map<export, Set<prop>>> }` (`"default"` for default exports).
+
+### `analyze(options: AnalyzeOptions): void` — public
+
+`analyzeProject`, then writes `reactiveProps` as JSON to `options.outFile` (`{ "/abs/Child.tsx": { "Child": ["title"] } }`), creating its folder. `AnalyzeOptions`: `root`, `outFile`, `extensions?`, `resolve?`, `tsConfigPath?`, `bunfigPath?`, `workspaces?`. A missing `tsconfig.json`/`bunfig.toml` next to `root` is skipped unless the path is given.
+
+### `analyzeModule(code: string, filePath: string): ModuleAnalysis` — public
+
+One file: `{ filePath, imports: Map<local, ImportInfo>, exports: Map<name, fn>, defaultExport, reExports, componentFunctions, localScopes, localCallGraph, importedCallSites }`. `ImportInfo`: `{ source, importedName }`; `ImportedCallSite`: `{ caller, source, name, props, spreads }`; `ReExport` (internal): `{ exported, source, imported }`.
+
+### `loadMetadata(filePath: string): Map<string, Map<string, Set<string>>>` — public
+
+Reads the JSON back (an empty map when the file is missing or invalid).
+
+### `class AnalyzerCache` — public
+
+The incremental version for dev servers: `new AnalyzerCache({ root, extensions?, tsConfigPath?, bunfigPath?, workspaces?, resolve?, cachePath? })`; `update(file, code)` re-analyzes a file and recomputes the files linked to it; `remove(file)` drops it and recomputes both its importers and the modules it imported; `save()` writes `cachePath` (restored by the constructor; entries whose source changed are skipped); `reactiveProps` and `modules` are the current results. Resolution also finds modules that exist only in the cache (HMR).
+
+### `type WorkspacesConfig` — public
+
+`string` (a `package.json` with `workspaces`, or `pnpm-workspace.yaml`) | `string[]` (package directories or globs) | `{ file?, include? }`. Only packages the app imports are scanned; `@scope/ui/Button` maps to the package's `src` (or `package.json` `"source"`).
+
+### `loadWorkspacePackages(workspaces, root)` — internal
+
+The package directories of a `WorkspacesConfig`.
+
+## How it works
+
+Import resolution order: `tsconfig` `paths` (llms.tsconfig.txt), `bunfig.toml` aliases (`[install] alias` / `[install.alias]`), workspace packages, then relative paths with extensions and `index.*`. A spread of an object literal (or a local `const props = {…}`) is analyzed key by key; any other spread marks every prop of the callee reactive. A component with no known caller keeps every prop reactive (`"*"` when its parameter is a plain `props`).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { analyzeProject, AnalyzerCache } from "sinwan-compiler";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "app-"));
+const files: Record<string, string> = {
+  [join(root, "Child.tsx")]: `export function Child(props: { title: string; size: number }) { return <h1 class={props.size}>{props.title}</h1>; }`,
+  [join(root, "App.tsx")]: `import { signal } from "sinwan/reactivity"; import { Child } from "./Child";
+export function App() { const t = signal("hi"); return <Child title={t.value} size={2} />; }`,
+};
+for (const [file, code] of Object.entries(files)) writeFileSync(file, code);
+
+const project = analyzeProject({ root });
+console.log([...project.reactiveProps.get(join(root, "Child.tsx"))!.get("Child")!]); // [ "title" ]
+
+// A dev server: update files as they are edited.
+const cache = new AnalyzerCache({ root });
+for (const [file, code] of Object.entries(files)) cache.update(file, code);
+cache.update(join(root, "App.tsx"), files[join(root, "App.tsx")]!.replace("size={2}", "size={t.value.length}"));
+console.log([...cache.reactiveProps.get(join(root, "Child.tsx"))!.get("Child")!].sort()); // [ "size", "title" ]
+```
+
+## Pitfalls
+
+- Pass the same `tsconfig`/workspaces settings as the app, or imported components are not found and keep the conservative "every prop reactive" rule.
+- Production: run it in CI (llms.cli.txt) and pass the JSON to the plugin. A stale JSON that misses a reactive prop makes that prop static: regenerate it with each build.
+- Before 1.5.1 the metadata did not change a component's output (every prop read was wrapped), and `files` modules could not import each other.
+
+## Related
+
+- llms.cli.txt — `sinwan analyze`
+- llms.reactive-wrap.txt — `propagateReactiveProps`, scopes
+- llms.tsconfig.txt — `paths`

@@ -1,0 +1,55 @@
+# sinwan-compiler — tsconfig
+
+> Source: src/tsconfig.ts · Import: internal (the analyzer's import resolution) · Types: dist/tsconfig.d.ts
+
+## Purpose
+
+Reads the `paths` of a `tsconfig.json` (following `extends`) so the analyzer resolves `@ui/Button`-style imports the way TypeScript does.
+
+## API
+
+### `type TsConfigPaths` — internal
+
+`Map<pattern, absolute target patterns>`: `"@ui/*" → ["/abs/src/ui/*"]`.
+
+### `loadTsConfigPaths(tsConfigPath: string): TsConfigPaths | null` — internal
+
+Reads the file (JSON with comments and trailing commas), follows `extends` (relative paths and packages; cycles stop), takes the nearest `paths` and resolves its targets against `baseUrl` (or the directory of the file that declares `paths`). `null` when there are no `paths` or the file is unreadable.
+
+### `stripJsonc(text: string): string` — internal
+
+Removes `//` and `/* */` comments (not inside strings) and trailing commas.
+
+## How it works
+
+Used by `createResolver` in llms.analyze.txt: `paths` are tried first, then `bunfig.toml` aliases, workspace packages, relative paths.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { analyzeProject } from "sinwan-compiler";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "paths-"));
+mkdirSync(join(root, "src/ui"), { recursive: true });
+writeFileSync(join(root, "tsconfig.json"), `{
+  // comments and trailing commas are fine
+  "compilerOptions": { "baseUrl": ".", "paths": { "@ui/*": ["src/ui/*"], }, },
+}`);
+writeFileSync(join(root, "src/ui/Badge.tsx"), `export function Badge(props: { label: string }) { return <b>{props.label}</b>; }`);
+writeFileSync(join(root, "src/App.tsx"), `import { signal } from "sinwan/reactivity"; import { Badge } from "@ui/Badge";
+export function App() { const n = signal("new"); return <Badge label={n.value} />; }`);
+const project = analyzeProject({ root, tsConfigPath: join(root, "tsconfig.json") });
+console.log([...project.reactiveProps.get(join(root, "src/ui/Badge.tsx"))!.get("Badge")!]); // [ "label" ]
+```
+
+## Pitfalls
+
+- Pass `tsConfigPath` (or keep `tsconfig.json` next to `root`) or aliased imports are not resolved, and their components keep the conservative "every prop reactive" rule.
+
+## Related
+
+- llms.analyze.txt — the resolver

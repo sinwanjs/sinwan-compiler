@@ -1,0 +1,48 @@
+# sinwan-compiler — index
+
+> Source: src/index.ts · Import: `sinwan-compiler` · Types: dist/index.d.ts
+
+## Purpose
+
+The main entry of `sinwan-compiler`: the JSX transform, the diagnostics, the analyzer and the CLI helper. Apps do not import it: they use bun-plugin-sinwan or vite-plugin-sinwan, which call it. Import it for tests, custom build tools, or to run the analyzer. The `<Img>` pipeline is a second entry, `sinwan-compiler/image` (image/llms.index.txt).
+
+## API
+
+Every export, and the doc that documents it:
+
+| Export | Doc |
+| --- | --- |
+| `transformJSX`, `TransformOptions`, `COMPILER_TEMPLATE_SLOT_PROTOCOL` | llms.transform.txt |
+| `formatDiagnostic`, `DiagnosticCode`, `DiagnosticHandler`, `SinwanDiagnostic` | llms.diagnostics.txt |
+| `autoWrapComponents` | llms.auto-cc.txt |
+| `rewriteLiveCcDestructure` | llms.live-cc-destructure.txt |
+| `IMAGE_MODULE`, `ImageTransformError`, `rewriteImageElements`, `ImageHost`, `ImageTransformOptions` | image/llms.transform-pass.txt |
+| `BUN_ONLY_IMAGE_MESSAGE`, `BunOnlyImageError` | image/llms.runtime-guard.txt |
+| `IMAGE_QUERY_PATTERN` | image/llms.query.txt |
+| `analyze`, `analyzeProject`, `analyzeModule`, `loadMetadata`, `AnalyzerCache`, `AnalyzeOptions`, `ModuleAnalysis`, `ProjectAnalysis`, `ImportedCallSite`, `ImportInfo`, `WorkspacesConfig` | llms.analyze.txt |
+| `collectExportedComponents`, `ExportedComponent` | llms.exports.txt |
+| `runAnalyzeCli` | llms.cli.txt |
+| `parse`, `generate`, `ParseOptions`, `GenerateOptions`, `GenerateResult` | ast/llms.ast.txt |
+| `wrapReactiveExpressions`, `trackReactiveImports`, `collectComponentFunctions`, `computeLocalScopes`, `collectComponentCallGraph`, `propagateReactiveProps`, `buildFullScope`, `containsReactiveValue`, `getAllPropNames`, `isReactiveValue`, `ReactiveScope`, `Binding`, `CallSite`, `ImportNames`, `ComponentExpressionInfo` | llms.reactive-wrap.txt |
+
+## How it works
+
+Re-exports. The package is ESM, built for Bun (`target: "bun"`); `oxc-parser` parses, `esrap` prints.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX, analyzeProject, formatDiagnostic } from "sinwan-compiler";
+
+console.log(typeof transformJSX, typeof analyzeProject, typeof formatDiagnostic); // function function function
+```
+
+## Pitfalls
+
+- Use one compiler version per app: a second copy under a plugin's `node_modules` can compile with older rules (check `bun pm ls sinwan-compiler`).
+
+## Related
+
+- llms.txt — the rules the compiler applies to your code
+- image/llms.index.txt — `sinwan-compiler/image`

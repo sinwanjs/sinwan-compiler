@@ -1,0 +1,60 @@
+# sinwan-compiler/image — options
+
+> Source: src/image/options.ts · Import: `sinwan-compiler/image` (`OPTIMIZABLE_EXTENSIONS` is internal) · Types: dist/image/options.d.ts
+
+## Purpose
+
+The settings of the `<Img>` pipeline: the per-image build options (what `<Img width quality format …>` asks for), the app-wide `ImageConfig` (sizes, qualities, limits, remote origins), their defaults and validation.
+
+## API
+
+### `interface ImageBuildOptions` — public (type)
+
+`width?`, `height?` (CSS pixels), `quality?` (1–100), `format?` (`ImageFormat`), `fit?` (`ImageFit`), `sizes?` (switches to width descriptors), `densities?` (default `[1, 2]`), `placeholder?` (`"blur" | "empty"`), `aspectRatio?` (`1.5`, `"3/2"`, `"3:2"`). `BUILD_OPTION_NAMES` lists these names (the props a static `<Img>` must give as literals).
+
+### `interface ImageConfig` — public (type)
+
+`root`, `publicDir` (default `<root>/public`), `cacheDir` (`<root>/.sinwan/images`), `deviceSizes` (`DEFAULT_DEVICE_SIZES`: 640…3840), `imageSizes` (`DEFAULT_IMAGE_SIZES`: 16…384), `quality` (`DEFAULT_QUALITY`, 75), `qualities` (accepted by the handler: `[50, 75, 85, 100]`), `maxPixels` (268 402 689), `maxInputBytes` (10 MiB), `remotePatterns` (`RemotePattern[]`: `{ protocol?, hostname, port?, pathname? }`; none by default), `cacheTTL` (86 400 s), `fetchTimeoutMs` (10 000).
+
+### `resolveImageConfig(partial?: Partial<ImageConfig>): ImageConfig` — public
+
+Fills defaults; relative `publicDir`/`cacheDir` resolve against `root` (default the current directory).
+
+### `validateBuildOptions(raw: Record<string, unknown>): ImageBuildOptions` — public
+
+Checks each option and throws `ImageOptionsError` (`name = "ImageOptionsError"`) with a message naming the option and the allowed values.
+
+### Constants and helpers — public
+
+`IMAGE_FORMATS` (`auto webp avif jpeg png`; `ImageFormat`, `OutputFormat` without `auto`), `IMAGE_FITS` (`cover contain fill inside outside`; `ImageFit`), `IMAGE_PLACEHOLDERS` (`ImagePlaceholder`), `DEFAULT_DENSITIES`, `parseAspectRatio(value): number`, `isOptimizableImage(file): boolean` (by extension: `OPTIMIZABLE_EXTENSIONS` = jpg jpeg png webp avif heic heif, any case).
+
+## How it works
+
+Pure functions; the plugins call `resolveImageConfig` with the app's `images` option, and the handler with the same values as the runtime's `configureImages` (sinwan: image/llms.props.txt).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { resolveImageConfig, validateBuildOptions, isOptimizableImage, parseAspectRatio } from "sinwan-compiler/image";
+
+const config = resolveImageConfig({ root: "/app", remotePatterns: [{ hostname: "cdn.example.com" }] });
+console.log(config.publicDir, config.cacheDir, config.quality, config.deviceSizes.length); // /app/public /app/.sinwan/images 75 8
+console.log(JSON.stringify(validateBuildOptions({ width: 600, format: "webp", aspectRatio: "3:2" }))); // {"width":600,"format":"webp","aspectRatio":"3:2"}
+try {
+  validateBuildOptions({ fit: "stretch" });
+} catch (error) {
+  console.log((error as Error).message); // "fit" must be one of "cover", "contain", "fill", "inside", "outside", got "stretch".
+}
+console.log(isOptimizableImage("hero.JPG"), isOptimizableImage("logo.svg"), parseAspectRatio("3:2")); // true false 1.5
+```
+
+## Pitfalls
+
+- SVG and GIF are not optimized: give them `unoptimized` in `<Img>`.
+- Keep `deviceSizes`, `imageSizes` and `qualities` equal on the server (handler) and in the browser (`configureImages`), or the handler rejects the URLs the client builds.
+
+## Related
+
+- image/llms.plan.txt — how options become variants
+- image/llms.handler.txt — the on-demand handler

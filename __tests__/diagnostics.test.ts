@@ -185,11 +185,11 @@ export const App = cc(() => {
     ]);
   });
 
-  it("reports skipped hoisting and style interpolation", () => {
+  it("reports style interpolation, not an intentional hoist skip (a spread)", () => {
     expect(
       codes(`const Card = (props) => <div {...props}><p>Hello</p></div>;
 const Box = () => <div style="color:\${c}" />;`),
-    ).toEqual(["SW112", "SW113"]);
+    ).toEqual(["SW113"]);
   });
 
   it("prints with console.warn when no handler is given", () => {

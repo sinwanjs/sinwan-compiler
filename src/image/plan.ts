@@ -88,7 +88,9 @@ export function planImage(source: Size, options: ImageBuildOptions, config: Pick
     // Width descriptors: one file per device width; widths past the source
     // collapse into the same (unscaled) file and are skipped by `add`.
     for (const deviceWidth of config.deviceSizes) {
-      add({ width: deviceWidth, height: Math.max(1, Math.round((deviceWidth * box.height) / box.width)) }, "w");
+      // The exact (unrounded) height: rounding it first made `cover` scale
+      // a hair past the device width (751w for 750).
+      add({ width: deviceWidth, height: Math.max(1, (deviceWidth * box.height) / box.width) }, "w");
     }
   } else {
     for (const density of options.densities ?? DEFAULT_DENSITIES) {

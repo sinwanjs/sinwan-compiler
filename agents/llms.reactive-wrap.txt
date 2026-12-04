@@ -1,0 +1,95 @@
+# sinwan-compiler — reactive-wrap
+
+> Source: src/reactive-wrap.ts · Import: `sinwan-compiler` (`wrapReactiveExpressions`, `trackReactiveImports`, `collectComponentFunctions`, `computeLocalScopes`, `collectComponentCallGraph`, `propagateReactiveProps`, `buildFullScope`, `containsReactiveValue`, `getAllPropNames`, `isReactiveValue`, `ReactiveScope`, `Binding`, `CallSite`, `ImportNames`, `ComponentExpressionInfo`; the rest internal) · Types: dist/reactive-wrap.d.ts
+
+## Purpose
+
+The heart of the compiler: it finds the JSX expressions that read reactive state and wraps them in a getter (`{count.value}` → `{() => count.value}`), so the runtime runs them in an effect and updates only that text or attribute. Everything else is evaluated once. This doc is the reference for **what is wrapped and what is not**.
+
+## API
+
+### `wrapReactiveExpressions(ast, options?): void` — public
+
+Mutates the AST. Options: `derivedLocals`, `dev`, `explicitBindings`, `analyze`, `analyzeMetadata`, `resolveImport`, `filename`, `report` (the same meaning as in `TransformOptions`, llms.transform.txt). It runs the derived-locals promotion, wraps `LiveRead<T>` arguments, builds scopes and the component call graph, then wraps JSX expressions.
+
+**Reactive sources** (`trackReactiveImports`), a file only gets reactive wrapping if it imports one of them (or a `@sinwan-reactive`/known reactive export):
+
+| Import | Names | Reactive reads |
+| --- | --- | --- |
+| `sinwan/reactivity` | `signal`, `computed` | `x.value` (also `x.value?.a`, `x.value!.a`) |
+| `sinway` | `createMutable`, `createStore`, `persistStore` (tuples: the first element) — in a component, at module level, or imported (re-exports followed) | `state.a.b`, destructured fields, `api.store.a` (the third element of `createStore`), and the item parameter of a render callback over a store list: `<For each={state.todos}>{(t) => …}`, `state.todos.map((t) => …)` (also after `.filter`/`.slice`) → `t.title` |
+| `sinwan/react` | `useState`, `useReducer`, `useOptimistic`, `useTransition`, `useActionState` (first element a getter), `useDeferredValue`, `useSyncExternalStore`, `useFormStatus` | `count()`, `isPending()`, `pending()` |
+| `sinwan/hook` | `useFetch` | `f.data.value` (not `f` or `f.data`) |
+| `sinwan-router` (2.0.0+) | `useRouter`, `createRouter` (in a component, at module level, or imported), `useParams`, `useSearchParams` | every property read, like a store: `router.path`, `router.matched?.route.meta`, `params.id`, `query.get("q")` |
+| `sinwan`, `sinwan/component` | `cc` | component props: `props.x`, destructured props |
+| `sinwan-i18n` | `createI18n` | member calls `i18n.t("x")` |
+
+Also reactive: `.value` reads of any identifier (signals from another module, `inject`, custom hooks); zero-argument calls of a getter returned by a hook (`counter()`, `api.count()`); calls of a local function whose body reads a reactive source; calls of module exports annotated `/** @sinwan-reactive */` (object: its member calls; function: its calls), followed through imports; reads inside callbacks run while the expression evaluates (`.map`/`.filter`, IIFEs).
+
+**Not wrapped**: literals, plain identifiers (`{n}` passes a signal through, the runtime reads it), event handlers (`on…`), function values passed as props (`render={(x) => …}`), functions in objects/arrays, hook calls (`useId()`, `useX()`: they run during setup), `useFetch` methods.
+
+**Where**: native element children and attributes; component children; component props that are reactive for that component (built-in table below, the local call graph, analyzer metadata; for unknown imported components, derived reads like `title={t.value}` are wrapped and containers passed whole like `sig={s}` are not); control-flow props: `each` (`For`, `Index`, `Virtual`), `when` (`Show`, `Switch`, `Match`, `Key`, `Visible`), `component` (`Dynamic`), `style` (`Visible`), `mount` (`Portal`), `mode` (`Activity`). An intrinsic element's handler chosen by reactive state (`onclick={mode.value ? a : b}`) is wrapped in a dispatcher that picks it when the event fires.
+
+**Derived locals** (`derivedLocals: true`): a `const` in a component body computed from reactive reads (`const big = n.value > 5`) becomes a getter (`const big = () => n.value > 5`) and its uses become calls. Pure expressions only (property reads, arithmetic, conditions, templates, `Boolean`/`Number`/`String`, `/** @sinwan-pure */` functions, built-in reads on known arrays and `Date`s). `/* sinwan-snapshot */` before a declaration keeps it a one-time read. With `dev`, SW110 reports an unpromoted snapshot used in JSX, SW111 a promoted local used as a setup `if` test.
+
+### Analysis helpers — public
+
+- `trackReactiveImports(ast, options?): ImportNames` — the local names of the sources above in a file. `interface ImportNames`: `createMutable`, `createStore`, `signal`, `computed`, `useState` (and the hooks of the same shape), `useFetch`, `cc`, `persistStore`, `reactHooks`, `reactiveObjects`, `reactiveFunctions`, `reactiveStores` (module-level or imported sinway stores), `reactiveStoreApis` (module-level or imported `createStore` handles).
+- `collectComponentFunctions(ast, ccNames)` — the `cc(...)` component functions, their names and which are exported.
+- `computeLocalScopes(ast, names)` — per function, a `ReactiveScope` (`{ bindings: Map<name, Binding> }`).
+- `collectComponentCallGraph(ast, names)` — `<Child …/>` sites per caller (`CallSite`: `{ callee, props, spreads }`).
+- `propagateReactiveProps(scopes, graph, fns)` — fixed point: the props that receive a reactive value from some caller, per component.
+- `buildFullScope(scopes, fn, reactiveProps)` — a function's bindings plus its reactive props.
+- `containsReactiveValue(expr, scope)`, `isReactiveValue(node, scope)` — whether an expression (or one node) reads a reactive value.
+- `getAllPropNames(param)` — the prop names of a component parameter (`*` for a plain identifier).
+
+### Types — public
+
+`Binding` = `MutableBinding` (`{ kind: "mutable", root, path }`) | `SignalBinding` | `ComputedBinding` | `GetterBinding` | `FunctionBinding` (a local helper, not reactive by itself) | `SignalObjectBinding` (a `useFetch` result) | `PropBinding` (`{ kind: "prop", names? }`: with `names`, only `props.<name>` reads of those props are reactive) | `ReactiveObjectBinding` | `ReactiveFunctionBinding` | `StoreApiBinding` (`{ kind: "storeApi" }`: a `createStore` handle, `api.store.<x>` reads are reactive); `ReactiveScope`; `CallSite`; `ComponentExpressionInfo` (`{ isComponent, componentName, attributeName }`).
+
+### Internal
+
+`collectReactiveImports(ast, filename, resolveImport): ReactiveImports` (`{ objects, functions, stores, storeApis }`: the `@sinwan-reactive` and factory-made module values and the sinway stores, of this file and of imported files, cached by modification time), `getComponentExpressionInfo(path)`, `resolveLocalObjectLiteral(...)` (a local `const props = {…}` used as a spread).
+
+## How it works
+
+Wrapped expressions become `() => expr`, or with `explicitBindings` `_$bindText`/`_$bindAttr`/`_$bindStyle`/`_$bindClass` descriptors on native elements. A prop read through the props object becomes `_$unwrap(props).x` inside the getter.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX } from "sinwan-compiler";
+
+const source = `
+import { signal } from "sinwan/reactivity";
+import { useId } from "sinwan/react";
+export function Profile(props: { name: string }) {
+  const age = signal(30);
+  const id = useId();
+  return <p id={useId()} title={\`\${props.name}, \${age.value}\`} onclick={() => age.value++}>
+    {age}{age.value > 18 ? "adult" : "minor"}{id}
+  </p>;
+}`;
+const code = transformJSX(source, "/app/Profile.tsx").code;
+const slots = code.match(/createTemplate\(_\$tmpl_\d+, \[(.*?)\]\)/s)![1].replace(/\s+/g, " ").trim();
+console.log(slots);
+// useId(), () => `${_$unwrap(props).name}, ${age.value}`, () => age.value++, age, () => age.value > 18 ? "adult" : "minor", id
+```
+
+## Pitfalls
+
+- A prop proved static (the local call graph or the metadata never sees a reactive value for it) is read once, but a `.value` read under it stays wrapped: `visible={visibleSignal}` → `props.visible.value` updates.
+- **A file with no reactive import gets no wrapping**: a component that only reads a store passed in props or an imported object is compiled as static. The props of a `cc` component count (`cc` is a source).
+- **Store list items are reactive only when the list is a store**: `<For each={state.todos}>{(t) => <li>{t.title}</li>}</For>` wraps `t.title`; a list that comes through props (`each={props.items}`) or a signal keeps item reads plain (the items of a signal list are replaced, not changed). For a store list passed through props, render a `cc` row component (`<Row todo={t} />` reading `props.todo.title`). A destructured item parameter (`({ title }) => …`) is a copy. Plain (non-`cc`) row functions do not get live props.
+- Before 1.5.1, store list items were never reactive (`t.title` was read once), and `persistStore` results and `api.store.x` were not recognized.
+- **Copying a read into a `const` makes a snapshot** (SW110): inline it in JSX, use `computed`, or enable `derivedLocals`.
+- A local with the same name as a module-level store (`const cart = props.cart`) is that local, not the store.
+- Before 1.5.1, sinway stores declared at module level or imported were not tracked (`{cart.items.length}` was read once).
+- Write reads directly in JSX (`when={open.value}`), not manual getters (`when={() => open.value}`): the compiler wraps them, and a zero-argument function on a component prop is a getter anyway (SW101).
+
+## Related
+
+- llms.transform.txt — the pipeline and options
+- llms.analyze.txt — cross-file reactive props
+- sinwan: llms.txt "Start here" — the runtime side of these rules

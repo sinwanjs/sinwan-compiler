@@ -1,0 +1,51 @@
+# sinwan-compiler/image — load-module
+
+> Source: src/image/load-module.ts · Import: `sinwan-compiler/image` · Types: dist/image/load-module.d.ts
+
+## Purpose
+
+Turns a `?sinwan-img=` import into the JavaScript module the app imports: the source is read, planned, encoded (cached), and the module exports an `ImageAsset` (`{ src, srcSet, sizes, width, height, fit, format, placeholder }`, sinwan: image/llms.types.txt) whose URLs are the bundler's URLs for the variant files.
+
+## API
+
+### `optimizeImage(bytes, options, config, cache?): Promise<OptimizedImage>` — public
+
+Plans (image/llms.plan.txt), encodes every variant through the cache, and makes the placeholder for `placeholder: "blur"`. `OptimizedImage`: `{ plan, files (one cached path per variant), placeholder? }`.
+
+### `generateAssetModule(image: OptimizedImage): string` — public
+
+The module source: one `import _$vN from "sinwan-img-file:<path>"` per variant (the plugin loads them as files) and `export default { src, srcSet, … }`.
+
+### `loadImageModule(id: string, config: ImageConfig, cache?): Promise<string>` — public
+
+The whole path for a specifier: parse the query, read the file (relative to the importer path in `id`; `/x.jpg` from `publicDir`), `optimizeImage`, `generateAssetModule`. Throws `ImageBuildError` for a missing or unreadable source.
+
+## How it works
+
+bun-plugin-sinwan calls `loadImageModule` from its `onLoad` for `IMAGE_QUERY_PATTERN`, and serves `sinwan-img-file:` ids as files.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { loadImageModule, resolveImageConfig, withImageQuery } from "sinwan-compiler/image";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "img-"));
+mkdirSync(join(root, "src"));
+writeFileSync(join(root, "src/tea.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAVElEQVR4nO3RQQ0AIAwEQZSgsxKRhQgeE5JNTkA7u/acr7f4BT2gCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSswXvFlF4M/8JdEPW2XAAAAAElFTkSuQmCC", "base64")); // 64×32
+const id = withImageQuery(join(root, "src/tea.png"), { width: 32 });
+const code = await loadImageModule(id, resolveImageConfig({ root }));
+console.log(code.match(/import _\$v\d+ from "sinwan-img-file:/g)?.length); // 2
+console.log(code.includes("export default"), code.includes('"1x"') || code.includes(" 1x")); // true true
+```
+
+## Pitfalls
+
+- Bun only (`Bun.Image`).
+
+## Related
+
+- image/llms.query.txt, image/llms.cache.txt

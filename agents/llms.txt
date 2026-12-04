@@ -1,0 +1,48 @@
+# sinwan-compiler
+
+> The compiler behind Sinwan's JSX. The Bun and Vite plugins (bun-plugin-sinwan, vite-plugin-sinwan) run it on every `.tsx`/`.jsx` file: it makes reactive reads live, hoists static markup into templates, wraps exported components in `cc`, keeps destructured props live, reports JSX mistakes (`SW1xx`), and turns static `<Img>` sources into optimized assets. You rarely import it; you write code that it compiles. Read "Rules" before writing Sinwan JSX.
+
+These files describe the `sinwan-compiler` package for coding agents. Each file under `agents/` documents one source file (`agents/llms.<name>.txt` ↔ `src/<name>.ts`, `agents/image/…` ↔ `src/image/…`; `src/ast/` shares one doc), and every `dist/**/*.d.ts` names its doc in its first line. The runtime is documented in `node_modules/sinwan/agents/llms.txt`; the diagnostics' fixes in `node_modules/sinwan/DIAGNOSTICS.md`.
+
+## Rules (what the compiler does to your code)
+
+- **Write reactive reads directly in JSX**: `{count.value}`, `class={on.value ? "a" : ""}`, `when={open.value}`, `{count()}` (state getters). The compiler wraps each in a getter so only that text/attribute updates. Do not write `() =>` yourself. [reactive-wrap](llms.reactive-wrap.txt)
+- **Only known sources are reactive**: `signal`/`computed` (`.value`), sinway stores created in the component, `sinwan/react` state hooks, `useFetch` results, component props, `.value` of any identifier, and `@sinwan-reactive` module exports (member calls). **A file that imports none of them gets no wrapping.** sinway stores (`createStore`, `createMutable`, `persistStore`, `api.store`) are tracked in components, at module level and when imported, and so are the items of a store list in `<For>`/`.map` callbacks. sinwan-router's router and live views are read like stores (`{router.path}`, `{params.id}`). [reactive-wrap](llms.reactive-wrap.txt)
+- **The body runs once; a `const` copy is a snapshot** (SW110): inline the read, use `computed`, or enable `derivedLocals`. `/* sinwan-snapshot */` marks an intentional one. [reactive-wrap](llms.reactive-wrap.txt)
+- **Exported uppercase functions returning JSX become `cc` components** automatically (0 or 1 parameter); others need `cc(...)` by hand. [auto-cc](llms.auto-cc.txt)
+- **Flat destructured props stay live** (`({ title, size = 2, ...rest })`); nested patterns, and `const { x } = props` in the body, are snapshots. [live-cc-destructure](llms.live-cc-destructure.txt)
+- **Static native markup becomes a template**; components, member tags (`<Icons.Star>`), native spreads (`<div {...props}>`) and enhanced tags stay JSX (slower, same behaviour). [transform](llms.transform.txt)
+- **Hook calls run during setup**, also inline in JSX (`id={useId()}`); event handlers (`on…`) and function props with parameters are never wrapped. A zero-argument arrow on a component prop is a getter, not a callback (SW101). [reactive-wrap](llms.reactive-wrap.txt), [lint-jsx](llms.lint-jsx.txt)
+- **Development diagnostics** (`dev: true`, the plugins' default outside production): SW101–SW106 (props, `when`, `Index`, lists, `Dynamic`), SW110/SW111 (derived locals), SW112 (hoisting skipped), SW113 (`${}` in a quoted style). `sinwan-ignore SWxxx` in a comment silences one. [diagnostics](llms.diagnostics.txt)
+- **`<Img>`**: a literal `src` (or an imported image file) is optimized at build time and needs Bun's bundler (Vite: `bunx --bun vite`); an expression `src` is optimized on demand by `createImageHandler`, on any host. [image/transform-pass](image/llms.transform-pass.txt), [image/handler](image/llms.handler.txt)
+- **Cross-file analysis** (`sinwan analyze`, the plugins' cache) records which props receive reactive values; the other props of an exported component are read once (no effect), except `.value` reads under them (`props.visible.value` — a signal passed as a prop). [analyze](llms.analyze.txt)
+
+## Main entry (`sinwan-compiler`)
+
+- [index](llms.index.txt): every export and its doc
+- [transform](llms.transform.txt): `transformJSX`, `TransformOptions`, templates and slots
+- [reactive-wrap](llms.reactive-wrap.txt): what is wrapped and what is not; derived locals; the analysis helpers
+- [auto-cc](llms.auto-cc.txt): `autoWrapComponents` — which functions become `cc` components
+- [live-cc-destructure](llms.live-cc-destructure.txt): `rewriteLiveCcDestructure` — live destructured props and spreads
+- [diagnostics](llms.diagnostics.txt): `SW1xx` codes, `formatDiagnostic`, `onDiagnostic`, `sinwan-ignore`
+- [lint-jsx](llms.lint-jsx.txt): the SW101–SW106 rules
+- [analyze](llms.analyze.txt): `analyze`, `analyzeProject`, `AnalyzerCache`, `loadMetadata`
+- [cli](llms.cli.txt): `sinwan analyze`, `runAnalyzeCli`
+- [bin](llms.bin.txt): the `sinwan` binary entry
+- [exports](llms.exports.txt): `collectExportedComponents` (Fast Refresh)
+- [tsconfig](llms.tsconfig.txt): `paths` resolution (internal)
+- [style-units](llms.style-units.txt): `px` in static styles (internal)
+- [ast](ast/llms.ast.txt): the oxc/esrap AST layer (internal)
+
+## Images (`sinwan-compiler/image`)
+
+- [index](image/llms.index.txt): the pipeline, build time and request time
+- [transform-pass](image/llms.transform-pass.txt): static vs runtime `<Img>` sources in JSX
+- [handler](image/llms.handler.txt): `createImageHandler` — `/_sinwan/image`
+- [options](image/llms.options.txt): `ImageConfig`, `ImageBuildOptions`, defaults, validation
+- [plan](image/llms.plan.txt): variants and descriptors
+- [pipeline](image/llms.pipeline.txt): `Bun.Image` encoding, placeholders, AVIF
+- [cache](image/llms.cache.txt): the disk cache
+- [query](image/llms.query.txt): `?sinwan-img=` specifiers
+- [load-module](image/llms.load-module.txt): the asset modules
+- [runtime-guard](image/llms.runtime-guard.txt): `BunOnlyImageError`

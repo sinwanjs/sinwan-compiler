@@ -1,0 +1,55 @@
+# sinwan-compiler/image — pipeline
+
+> Source: src/image/pipeline.ts · Import: `sinwan-compiler/image` (`resetAvifProbe` is internal) · Types: dist/image/pipeline.d.ts
+
+## Purpose
+
+The pixel work, on `Bun.Image` (Bun only): read a source's size and format, encode a resized variant, make the blur placeholder, and detect whether this Bun can encode AVIF.
+
+## API
+
+### `readSourceInfo(bytes: Uint8Array, maxPixels: number): Promise<SourceInfo>` — public
+
+`{ width, height, format }` of the source; throws `ImageBuildError` for an unreadable image or one above `maxPixels`.
+
+### `encodeVariant(bytes, target: EncodeTarget, maxPixels): Promise<Uint8Array>` — public
+
+`EncodeTarget`: `{ width, height, format, quality, fit? }`. Resizes and encodes.
+
+### `createPlaceholder(bytes, maxPixels): Promise<string>` — public
+
+A tiny blurred `data:image/png;base64,…` URL for `placeholder="blur"`.
+
+### `canEncodeAvif(): Promise<boolean>` — public
+
+Probes once (cached) whether `Bun.Image` can encode AVIF; `AVIF_UNSUPPORTED_MESSAGE` is the error text when AVIF was asked for but cannot be made. `resetAvifProbe()` (internal) forgets the result (tests).
+
+### `class ImageBuildError`, `FORMAT_EXTENSION`, `FORMAT_MIME` — public
+
+The pipeline's error class; file extension and MIME type per `OutputFormat` (`jpeg → "jpg"`, `"image/jpeg"`…).
+
+## How it works
+
+Every function asserts `Bun.Image` first (image/llms.runtime-guard.txt).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { readSourceInfo, encodeVariant, createPlaceholder, FORMAT_MIME } from "sinwan-compiler/image";
+
+// A 64×32 PNG (in an app: await Bun.file("public/hero.png").bytes()).
+const png = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAVElEQVR4nO3RQQ0AIAwEQZSgsxKRhQgeE5JNTkA7u/acr7f4BT2gCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSswXvFlF4M/8JdEPW2XAAAAAElFTkSuQmCC", "base64"));
+console.log(JSON.stringify(await readSourceInfo(png, 1e8))); // {"width":64,"height":32,"format":"png"}
+const webp = await encodeVariant(png, { width: 32, height: 16, format: "webp", quality: 75 }, 1e8);
+console.log(webp.byteLength > 0, FORMAT_MIME.webp); // true image/webp
+console.log((await createPlaceholder(png, 1e8)).startsWith("data:image/")); // true
+```
+
+## Pitfalls
+
+- Bun only: on Node these throw `BunOnlyImageError`.
+
+## Related
+
+- image/llms.plan.txt, image/llms.cache.txt

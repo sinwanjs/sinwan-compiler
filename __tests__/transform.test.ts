@@ -1975,6 +1975,13 @@ describe("transformJSX", () => {
     expectFragment(result.code, "<select defaultValue");
   });
 
+  it("does not hoist a dynamic textarea defaultValue (the enhancer writes it as content)", () => {
+    const code = `const Note = ({ v }) => <textarea defaultValue={v} />;`;
+    const result = transformJSX(code, "test.tsx");
+    expect(result.code).not.toContain("_$createTemplate");
+    expectFragment(result.code, "<textarea");
+  });
+
   it("does not hoist a controlled textarea value", () => {
     const code = `const Note = ({ v }) => <textarea value={v} />;`;
     const result = transformJSX(code, "test.tsx");
@@ -2373,17 +2380,15 @@ describe("transformJSX", () => {
     expectFragment(result.code, "_$createTemplate(_$tmpl_0, [<Card />])");
   });
 
-  it("warns in dev mode when hoisting is skipped", () => {
+  it("does not warn for an intentional hoist skip (a spread) in dev mode", () => {
     const originalWarn = console.warn;
     const warnings: string[] = [];
     console.warn = (msg: string) => warnings.push(msg);
     try {
-      // Spread attributes force a hoist skip.
+      // Spread attributes skip hoisting on purpose: no SW112 (1.5.1).
       const code = `const Card = (props) => <div {...props}><p>Hello</p></div>;`;
       transformJSX(code, "test.tsx", { dev: true });
-      expect(warnings.length).toBe(1);
-      expect(warnings[0]).toContain("[Sinwan]");
-      expect(warnings[0]).toContain("test.tsx");
+      expect(warnings).toEqual([]);
     } finally {
       console.warn = originalWarn;
     }
@@ -2574,7 +2579,8 @@ describe("transformJSX", () => {
     `;
     const result = transformJSX(code, "test.tsx");
     expectFragment(result.code, 
-      'html: "<div style=\\"background-color:red;width:100px;padding:8\\"></div>"',
+      // A number gets px (1.5.1); a bare 8 is ignored by browsers.
+      'html: "<div style=\\"background-color:red;width:100px;padding:8px\\"></div>"',
     );
     expect(result.code).not.toContain('name: "style"');
   });

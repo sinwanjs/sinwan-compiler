@@ -1,0 +1,48 @@
+# sinwan-compiler — cli
+
+> Source: src/cli.ts · Import: `sinwan-compiler` (`runAnalyzeCli`; `runCliIfMain` is internal); binary `sinwan` (`bunx sinwan-compiler analyze`, llms.bin.txt) · Types: dist/cli.d.ts
+
+## Purpose
+
+The `sinwan analyze` command: run the cross-file analyzer (llms.analyze.txt) over a project and write the reactive-props JSON that production builds pass to the plugins (`analyze: "./.sinwan/reactive-props.json"`).
+
+## API
+
+### `runAnalyzeCli(args?: string[]): void` — public
+
+Parses `analyze [root] [outFile] [--tsconfig|-t path] [--bunfig|-b path] [--workspaces|-w path]` (default `process.argv.slice(2)`), calls `analyze({ root, outFile, tsConfigPath, bunfigPath, workspaces })` and prints `[sinwan] analyzed <root> -> <outFile>`. `root` defaults to the current directory, `outFile` to `<root>/.sinwan/reactive-props.json`. Any other command prints the usage to stderr and exits with code 1.
+
+### `runCliIfMain(isMain: boolean, args?: string[]): void` — internal
+
+Runs `runAnalyzeCli(args)` when `isMain` is true. The binary entry passes its own `import.meta.main` (llms.bin.txt).
+
+## How it works
+
+`package.json` `"bin": { "sinwan": "./dist/bin.js" }` (llms.bin.txt).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { runAnalyzeCli } from "sinwan-compiler";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "app-"));
+writeFileSync(join(root, "Child.tsx"), `export function Child(props: { title: string }) { return <h1>{props.title}</h1>; }`);
+writeFileSync(join(root, "App.tsx"), `import { signal } from "sinwan/reactivity"; import { Child } from "./Child";
+export function App() { const t = signal("hi"); return <Child title={t.value} />; }`);
+runAnalyzeCli(["analyze", root]); // prints "[sinwan] analyzed <root> -> <root>/.sinwan/reactive-props.json"
+const json = JSON.parse(readFileSync(join(root, ".sinwan/reactive-props.json"), "utf8"));
+console.log(JSON.stringify(json[join(root, "Child.tsx")])); // {"Child":["title"]}
+```
+
+## Pitfalls
+
+- Run it in CI before the production build, and pass the same JSON on every machine.
+- Before 1.5.1 the `sinwan` binary did nothing (it exited 0 without analyzing).
+
+## Related
+
+- llms.analyze.txt — `analyze`, `analyzeProject`, `AnalyzerCache`

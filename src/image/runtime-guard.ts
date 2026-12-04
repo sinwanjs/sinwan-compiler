@@ -5,9 +5,9 @@
  */
 
 export const BUN_ONLY_IMAGE_MESSAGE = [
-  "[sinwan/image] <Img> requires the Bun runtime (Bun >= 1.4).",
-  "Images are optimized at build time and on demand by Bun's native `Bun.Image` pipeline, which only exists in Bun.",
-  "Node and other runtimes cannot use <Img>, and Sinwan does not fall back to another image library.",
+  "[sinwan/image] Image optimization requires the Bun runtime (Bun >= 1.4).",
+  "Images are optimized at build time and on demand by Bun's native `Bun.Image` pipeline, which only exists in Bun; Sinwan does not fall back to another image library.",
+  "On Node and other runtimes, <Img> works with runtime sources (`src={url}`) and a CDN `loader`; build-time sources and the on-demand handler need Bun.",
   "Run and build the app with Bun: bun-plugin-sinwan (`Bun.build`, `Bun.serve`), or Vite started on Bun with vite-plugin-sinwan (`bunx --bun vite` and `bunx --bun vite build`).",
 ].join("\n");
 

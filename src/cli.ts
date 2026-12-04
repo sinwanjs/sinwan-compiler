@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 /**
  * SinwanJS CLI — project-wide reactive prop analyzer.
  *
@@ -50,13 +49,12 @@ export function runAnalyzeCli(args: string[] = process.argv.slice(2)): void {
   console.log(`[sinwan] analyzed ${root} -> ${outFile}`);
 }
 
-/** Runs the CLI only when this module is the process entry point. */
-export function runCliIfMain(
-  isMain = import.meta.main,
-  args?: string[],
-): void {
+/**
+ * Runs the CLI when `isMain` is true. The `sinwan` binary (`src/bin.ts`)
+ * passes its own `import.meta.main`: checked here, in a module the bundle
+ * may move into a shared chunk, `import.meta.main` would always be false.
+ */
+export function runCliIfMain(isMain: boolean, args?: string[]): void {
   if (!isMain) return;
   runAnalyzeCli(args);
 }
-
-runCliIfMain();

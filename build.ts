@@ -17,7 +17,7 @@ async function emitDeclarations() {
 async function buildBundle() {
   console.log("📦  Bundling with Bun.build");
   await Bun.build({
-    entrypoints: [`${ROOT}/src/index.ts`, `${ROOT}/src/cli.ts`, `${ROOT}/src/image/index.ts`],
+    entrypoints: [`${ROOT}/src/index.ts`, `${ROOT}/src/bin.ts`, `${ROOT}/src/image/index.ts`],
     outdir: DIST,
     root: `${ROOT}/src`,
     target: "bun",
@@ -26,9 +26,14 @@ async function buildBundle() {
   });
 }
 
+async function writeAgentPointers() {
+  await $`bun run scripts/write-agent-pointers.ts`.cwd(ROOT);
+}
+
 async function main() {
   await cleanDist();
   await emitDeclarations();
+  await writeAgentPointers();
   await buildBundle();
   console.log("✅  Build complete → dist/");
 }

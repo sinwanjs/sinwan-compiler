@@ -41,6 +41,13 @@ export {
 export { collectExportedComponents, type ExportedComponent } from "./exports";
 export { runAnalyzeCli } from "./cli";
 export {
+  parse,
+  generate,
+  type ParseOptions,
+  type GenerateOptions,
+  type GenerateResult,
+} from "./ast";
+export {
   wrapReactiveExpressions,
   trackReactiveImports,
   collectComponentFunctions,

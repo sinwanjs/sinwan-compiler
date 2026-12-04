@@ -1,0 +1,50 @@
+# sinwan-compiler — live-cc-destructure
+
+> Source: src/live-cc-destructure.ts · Import: `sinwan-compiler` (`rewriteLiveCcDestructure`) · Types: dist/live-cc-destructure.d.ts
+
+## Purpose
+
+Keeps destructured props live. A `cc` body runs once, so `cc(({ title }) => …)` would read `title` once. This pass rewrites a **flat** destructuring parameter into a `props` parameter whose reads happen where the names are used, and native spreads into live spreads.
+
+## API
+
+### `rewriteLiveCcDestructure(ast: Node): { rest: boolean; spread: boolean }` — public
+
+Mutates the AST; for every `cc(...)` component whose first parameter is a flat object pattern:
+
+- each name becomes a read of `props.<name>` where it is used; a default `({ size = 2 })` applies on each read (`props.size === undefined ? 2 : props.size`);
+- a rest element `({ id, ...rest })` becomes `const rest = createLiveRest(props, ["id"])` (a live object without the listed keys);
+- a spread on a native element (`<div {...rest}>`, `{...props}`) becomes `{...getSpreadProps(rest)}`, which keeps getters instead of freezing values.
+
+Returns whether a `createLiveRest` / `getSpreadProps` import was needed (added from `sinwan/component`).
+
+## How it works
+
+Runs after auto-`cc` (so plain exported functions are covered) and before reactive wrapping, which then sees `props.title` reads and wraps them (`() => props.title`).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX } from "sinwan-compiler";
+
+const { code } = transformJSX(
+  `export function Button({ label, size = "md", ...rest }) { return <button class={size} {...rest}>{label}</button>; }`,
+  "/app/Button.tsx",
+  { hoist: false },
+);
+console.log(code.includes('const rest = _$createLiveRest(props, ["label", "size"])')); // true
+console.log(code.includes("{..._$getSpreadProps(rest)}")); // true
+console.log(code.includes('class={() => _$unwrap(props).size === void 0 ? "md" : _$unwrap(props).size}')); // true
+```
+
+## Pitfalls
+
+- **Nested entries are snapshots**: `({ user: { name }, size })` becomes `const { user: { name } } = props;` at the top of the body (`name` is read once) while `size` stays live; a rest element excludes the nested keys too.
+- Before 1.5.1, one nested entry left the whole pattern as written (every name a snapshot, flat ones still wrapped as getters of the old value).
+- `const { name } = props` in the body is a snapshot (a plain JavaScript read); use `props.name` where you need it.
+
+## Related
+
+- llms.auto-cc.txt, llms.reactive-wrap.txt
+- sinwan: component/llms.live-props.txt — `createLiveProps`, `createLiveRest`, `getSpreadProps`

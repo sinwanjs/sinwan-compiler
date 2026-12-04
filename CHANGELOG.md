@@ -2,6 +2,41 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [1.5.1] — DOM Props in Hoisted Templates; Runtime `<Img>` on Any Host; React Hooks in JSX
+
+Pairs with sinwan 2.6.1, which handles the same props at runtime and on the server.
+
+### Added
+
+- **Agent docs, shipped in the package (`agents/`).** Plain-text docs for coding agents: `agents/llms.txt` states the rules the compiler applies to your JSX (what becomes reactive, which functions become `cc` components, live destructuring, templates, `SW1xx`, `<Img>` sources) and indexes every doc; each source file has its own doc (`src/transform.ts` → `agents/llms.transform.txt`, `src/image/handler.ts` → `agents/image/llms.handler.txt`; `src/ast/` shares one doc), with Purpose, API, How it works, Examples, Pitfalls, Related. Every example was run against the build. Each `dist/**/*.d.ts` names its doc in its first line (`scripts/write-agent-pointers.ts`, run by the build).
+- **`bun run check:agents`** (`scripts/check-agents.ts`, same tool as sinwan's), run in CI, before publishing and by the tests: fails when a source file has no doc, a doc misses an export or a template heading, or `agents/llms.txt` misses a link.
+
+### Fixed
+
+- **auto-cc skipped `function X …; export { X }` when the file imported `X` under another name** (`import { X as XPrimitive } from "…"`, the usual way to wrap a primitive of the same name): the scope tracker counted an import's `imported` name as a read of the local `X` before its declaration, so the component was left a plain function (destructured props read once, reactive reads in its JSX untracked). Specifier names that refer to another module — `imported` in `import { X as Y }`, `exported` in `export { A as B }`, and `local` in a re-export `export { X } from "./x"` — are no longer references to local bindings (`isReferencedIdentifier`).
+- **The `sinwan` binary did nothing.** With code splitting, `runCliIfMain()` ran inside a shared chunk where `import.meta.main` is false, so `sinwan analyze` / `bunx sinwan-compiler analyze` exited 0 without analyzing. The binary is now its own entry, `dist/bin.js` (`package.json` "bin"), which passes its own `import.meta.main`; `runCliIfMain(isMain)` takes it as an argument. CI runs the built binary.
+- **sinway stores declared at module level, or imported, were not tracked**: `{cart.items.length}` was read once. Module-level `createMutable`/`createStore` results and stores imported from other modules (re-exports followed) are now reactive, like stores created in a component; a local of the same name in the function shadows them.
+- **Analyzer metadata never made a prop static**: every `props.x` read was wrapped. A component's props that the metadata (or the local call graph) does not list are now read once (`props.size` instead of `() => props.size`). A `.value` read under such a prop stays reactive (`props.visible.value`, `props.api.flag.value`): the parent passes the same object every time, but it can be a signal.
+- **One nested entry in a destructured `cc` parameter froze every name**: `({ user: { name }, size })` was left as written. Flat names are now live and the nested entries become `const { user: { name } } = props;` (a rest element excludes their keys).
+- **`analyzeProject({ files })` modules could not import each other** (the resolver only looked on disk). In-memory files resolve first, as in `AnalyzerCache`.
+- **SW112 fired for intentional hoist skips** (every `<div {...props}>`), asking to report them. It now reports only unexpected extraction failures.
+- **The default `BunOnlyImageError` message said `<Img>` cannot run on Node**; it now says that only optimization needs Bun and runtime sources with a CDN `loader` work anywhere.
+- **`planImage` with `sizes` and `fit: "cover"` gave widths one pixel off** (751w for 750): the target height was rounded before covering.
+- **The AST-level exports could not be used alone**: `parse` and `generate` (with `ParseOptions`, `GenerateOptions`, `GenerateResult`) are now exported.
+- **Agent doc pointers broke a binary's declaration**: the pointer is written after a `#!` line.
+- **Items of a sinway store list were read once in render callbacks**: in `<For each={state.todos}>{(t) => <li>{t.title}</li>}</For>` (and `state.todos.map((t) => …)`, also after `.filter`/`.slice`), `t.title` did not update on `setState("todos", 0, "title", …)`. The item parameter of a callback over a store list is now a store value. Lists from props or signals are unchanged (their item reads stay plain).
+- **sinwan-router state was read once in JSX**: `{router.path}`, `{router.params.id}`, `{router.searchParams.get("q")}` were plain reads. `useRouter()` and `createRouter()` results (in a component, at module level, or imported) and the live views `useParams()`/`useSearchParams()` (sinwan-router 2.0.0) are now reactive sources read like stores; hook calls still run during setup and handlers stay as written.
+- **`persistStore` results and `api.store` were not recognized**: `const [bears] = persistStore(…)` and `const [, , api] = createStore(…)` are now tracked like `createStore`'s first element (`{bears.count}`, `{api.store.count}`), in a component, at module level and when imported. `ImportNames` gains `persistStore` and `reactiveStoreApis`; `ReactiveImports` gains `storeApis`; new `StoreApiBinding`.
+
+- **`className` was written into the template as a `className` attribute** (the browser lowercases it to `classname`). It is now `class`, like `htmlFor` → `for`.
+- **`innerHTML` and `dangerouslySetInnerHTML` were treated as attributes**: a static `innerHTML="…"` was written as an `innerhtml` attribute, and `dangerouslySetInnerHTML={{ __html }}` became an attribute slot with a placeholder (`dangerouslysetinnerhtml="[object Object]"` in the browser, an empty element on the server). Both are now content slots: never written into the template HTML, set as the element's content by the runtime and the server renderers.
+- **Numbers in static `style` objects had no unit**: `style={{ fontSize: 12 }}` was serialized as `font-size:12`, which browsers ignore. A number now gets `px`, except for unitless properties (`opacity`, `zIndex`, `flex`, `lineHeight`, …), `0` and custom properties (`src/style-units.ts`, the same list as the sinwan runtime).
+- **A dynamic `<textarea defaultValue={v}>` was hoisted into the template as a `value` attribute**, which textareas ignore, so the server HTML showed an empty textarea. It now goes through the runtime's textarea enhancer, like `value`, which writes it as the content.
+- **An event handler chosen by reactive state was bound once**: `onclick={mode.value === "a" ? save : cancel}` kept the first handler. On intrinsic elements, a handler expression that reads reactive state (or a prop) is now wrapped in a small dispatcher that evaluates it when the event fires and calls the result with the element as `this`. Function literals and plain identifiers are left as written; component callback props are unchanged.
+- **Any `<Img>` refused to compile outside Bun's bundler**, even one with a runtime `src` (an expression or a remote URL) and a CDN `loader`, which needs neither bun-plugin-sinwan nor `Bun.Image`. `BunOnlyImageError` is now thrown only for static sources (a string literal path or an imported image file), with a message naming the source; runtime `<Img>` compiles for any host.
+- **A file using only `sinwan/react` hooks other than `useState` got no reactive JSX**: `useReducer`, `useOptimistic`, `useTransition`, `useActionState` (same shape as `useState`), `useDeferredValue`, `useSyncExternalStore` and `useFormStatus` are now reactive sources, so `{items().length}` updates.
+- **A hook called inside JSX was wrapped in a getter** (`id={useId()}` ran after setup and threw). Calls to `use`/`useX` names (and `obj.useX()`) are never read as getters; they run during setup.
+
 ## [1.5.0] — Diagnostics for list and Dynamic pitfalls
 
 ### Added

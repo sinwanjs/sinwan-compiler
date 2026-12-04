@@ -929,6 +929,30 @@ function findFiles(root: string, extensions: string[]): string[] {
   return files;
 }
 
+/**
+ * A resolver that tries in-memory modules first (`has(path)`), for relative
+ * imports, then `fallback`: modules that exist only in memory (dev/HMR
+ * updates, `analyzeProject({ files })`) can import each other.
+ */
+function withInMemoryModules(
+  fallback: (source: string, fromFile: string) => string | null,
+  has: (filePath: string) => boolean,
+  extensions: string[],
+): (source: string, fromFile: string) => string | null {
+  return (source, fromFile) => {
+    if (source.startsWith(".")) {
+      const base = path.resolve(path.dirname(fromFile), source);
+      if (has(base)) return base;
+      for (const ext of extensions) {
+        if (has(base + ext)) return base + ext;
+        const indexCandidate = path.join(base, "index" + ext);
+        if (has(indexCandidate)) return indexCandidate;
+      }
+    }
+    return fallback(source, fromFile);
+  };
+}
+
 export function analyzeProject(options: {
   root: string;
   extensions?: string[];
@@ -939,7 +963,8 @@ export function analyzeProject(options: {
   workspaces?: WorkspacesConfig;
 }): ProjectAnalysis {
   const extensions = options.extensions ?? [".tsx", ".ts", ".jsx", ".js"];
-  const resolve =
+  const providedFiles = options.files;
+  const diskResolve =
     options.resolve ??
     createResolver(
       options.root,
@@ -948,9 +973,12 @@ export function analyzeProject(options: {
       options.bunfigPath,
       options.workspaces,
     );
+  // In-memory `files` resolve to each other before the disk is consulted.
+  const resolve = providedFiles
+    ? withInMemoryModules(diskResolve, (file) => Object.hasOwn(providedFiles, file), extensions)
+    : diskResolve;
 
   const modules = new Map<string, ModuleAnalysis>();
-  const providedFiles = options.files;
   if (providedFiles) {
     for (const [filePath, code] of Object.entries(providedFiles)) {
       modules.set(filePath, analyzeModule(code, filePath, resolve));
@@ -1132,19 +1160,9 @@ export class AnalyzerCache {
         bunfigPath,
         this.workspaces,
       );
-    this.resolve = (source: string, fromFile: string) => {
-      // Resolve against in-memory modules first so dev/HMR updates do not
-      // require files to exist on disk yet.
-      if (source.startsWith(".")) {
-        const base = path.resolve(path.dirname(fromFile), source);
-        for (const ext of this.extensions) {
-          if (this.modules.has(base + ext)) return base + ext;
-          const indexCandidate = path.join(base, "index" + ext);
-          if (this.modules.has(indexCandidate)) return indexCandidate;
-        }
-      }
-      return diskResolver(source, fromFile);
-    };
+    // Resolve against in-memory modules first so dev/HMR updates do not
+    // require files to exist on disk yet.
+    this.resolve = withInMemoryModules(diskResolver, (file) => this.modules.has(file), this.extensions);
 
     if (this.cachePath) {
       this.restore();

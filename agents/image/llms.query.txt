@@ -1,0 +1,44 @@
+# sinwan-compiler/image — query
+
+> Source: src/image/query.ts · Import: `sinwan-compiler/image` (`IMAGE_QUERY_PATTERN` also from `sinwan-compiler`) · Types: dist/image/query.d.ts
+
+## Purpose
+
+The import specifiers that carry a static `<Img>`'s build options to the bundler: the compiler writes `import img from "./hero.jpg?sinwan-img=<options>"`, the Bun plugin recognizes the query and loads the optimized asset module (image/llms.load-module.txt).
+
+## API
+
+### `withImageQuery(spec: string, options: ImageBuildOptions): string` — public
+
+`spec` + `?sinwan-img=` (or `&…`) + the options as base64url JSON, keys sorted (the same options give the same specifier, so one import per image).
+
+### `parseImageQuery(id: string): { file, options } | null` — public
+
+The reverse; `null` without the query.
+
+### Constants — public
+
+`IMAGE_QUERY_PARAM = "sinwan-img"`, `IMAGE_QUERY_PATTERN` (`/[?&]sinwan-img=/`), `IMAGE_FILE_PREFIX = "sinwan-img-file:"` and `IMAGE_FILE_PATTERN`: the namespace of the generated variant files.
+
+## How it works
+
+base64url so the value needs no escaping in a URL or a path.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { parseImageQuery, withImageQuery, IMAGE_QUERY_PATTERN } from "sinwan-compiler/image";
+
+const id = withImageQuery("./hero.jpg", { width: 1200, quality: 80, sizes: "100vw" });
+console.log(id); // ./hero.jpg?sinwan-img=eyJxdWFsaXR5Ijo4MCwic2l6ZXMiOiIxMDB2dyIsIndpZHRoIjoxMjAwfQ
+console.log(IMAGE_QUERY_PATTERN.test(id), JSON.stringify(parseImageQuery(id))); // true {"file":"./hero.jpg","options":{"quality":80,"sizes":"100vw","width":1200}}
+```
+
+## Pitfalls
+
+- Do not write these imports by hand; write `<Img src="./hero.jpg">` and let the compiler add them.
+
+## Related
+
+- image/llms.transform-pass.txt — who writes them

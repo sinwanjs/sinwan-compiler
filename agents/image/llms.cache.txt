@@ -1,0 +1,55 @@
+# sinwan-compiler/image — cache
+
+> Source: src/image/cache.ts · Import: `sinwan-compiler/image` · Types: dist/image/cache.d.ts
+
+## Purpose
+
+The disk cache of optimized files (`<root>/.sinwan/images` by default): a file is encoded once per source content and target, by builds and by the on-demand handler, and reused across restarts.
+
+## API
+
+### `class ImageCache` — public
+
+`new ImageCache(dir)`; `dir`; `key(sourceHash, target): string` (a hash of the source hash, the target and `PIPELINE_VERSION`); `pathFor(key, extension): string`; `ensure(key, extension, produce): Promise<string>` — the cached file's path, calling `produce()` (bytes or text) only when missing, once even for concurrent calls; `ensureText(key, produce): Promise<string>` — the same for text, returning the text; `prune(maxBytes): Promise<number>` — deletes the oldest files until the folder is under `maxBytes`, returns how many were deleted.
+
+### `imageCacheFor(dir: string): ImageCache` — public
+
+One shared instance per directory.
+
+### `sha256(input: Uint8Array | string): string` — public
+
+Hex SHA-256 (Bun's hasher).
+
+### `PIPELINE_VERSION` — public
+
+Part of every key: bumping it invalidates all cached files.
+
+## How it works
+
+Writes go to a temporary name then are renamed, so a crash never leaves a half-written file.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { imageCacheFor, sha256 } from "sinwan-compiler/image";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const cache = imageCacheFor(mkdtempSync(join(tmpdir(), "cache-")));
+let encodes = 0;
+const key = cache.key(sha256("source bytes"), { width: 32, format: "webp" });
+const produce = async () => { encodes++; return new Uint8Array([1, 2, 3]); };
+const [a, b] = await Promise.all([cache.ensure(key, "webp", produce), cache.ensure(key, "webp", produce)]);
+console.log(a === b, a.endsWith(".webp"), encodes); // true true 1
+console.log(await cache.prune(0)); // 1
+```
+
+## Pitfalls
+
+- Add `.sinwan/` to `.gitignore`; delete the folder to force re-encoding.
+
+## Related
+
+- image/llms.load-module.txt, image/llms.handler.txt

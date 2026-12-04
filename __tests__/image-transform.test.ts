@@ -97,12 +97,22 @@ export const A = (p) => <Img src="./a.jpg" alt="" quality={p.q} />;`),
     );
   });
 
-  test("any <Img> outside Bun's bundler is refused", () => {
-    const code = `import { Img } from "sinwan/image"; export const A = (p) => <Img src={p.url} alt="" width={10} />;`;
+  test("a static <Img> source outside Bun's bundler is refused", () => {
+    const code = `import { Img } from "sinwan/image"; export const A = () => <Img src="./hero.jpg" alt="" />;`;
     expect(() => compile(code, { images: { host: "vite" } })).toThrow(BunOnlyImageError);
-    expect(() => compile(code, { images: { host: "vite" } })).toThrow("while compiling with Vite on Node. Start Vite on Bun: `bunx --bun vite`");
-    expect(() => compile(code, {})).toThrow("while compiling for a non-Bun host");
+    expect(() => compile(code, { images: { host: "vite" } })).toThrow("but this is Vite on Node. Start Vite on Bun: `bunx --bun vite`");
+    expect(() => compile(code, {})).toThrow("needs Bun's bundler (bun-plugin-sinwan)");
     expect(() => compile(code, { images: { host: "other" } })).toThrow(BunOnlyImageError);
     expect(() => compile(code)).not.toThrow();
+  });
+
+  test("a runtime <Img> source compiles for any host", () => {
+    const runtime = `import { Img } from "sinwan/image"; export const A = (p) => <Img src={p.url} alt="" width={10} loader={p.cdn} />;`;
+    const remote = `import { Img } from "sinwan/image"; export const B = () => <Img src="https://cdn.example.com/a.jpg" alt="" width={10} />;`;
+    for (const host of ["vite", "other"] as const) {
+      expect(() => compile(runtime, { images: { host } })).not.toThrow();
+      expect(() => compile(remote, { images: { host } })).not.toThrow();
+    }
+    expect(() => compile(runtime, {})).not.toThrow();
   });
 });

@@ -1,0 +1,42 @@
+# sinwan-compiler — style-units
+
+> Source: src/style-units.ts · Import: internal · Types: dist/style-units.d.ts
+
+## Purpose
+
+How a number in a **static** `style` object is written into a hoisted template: `px` is added, except for unitless properties (`opacity`, `zIndex`, `flex`, `lineHeight`, `fontWeight`, …), `0`, and custom properties (`--gap`). The sinwan runtime applies the same rule to dynamic styles (sinwan: common/llms.style-value.txt); keep both lists equal.
+
+## API
+
+### `isUnitlessStyleProperty(property: string): boolean` — internal
+
+Whether a number for `property` (camelCase or kebab-case, vendor prefixes ignored) is written without a unit; custom properties always are.
+
+### `numericStyleValue(property: string, value: number): string` — internal
+
+`${value}px` for a finite non-zero number of a property that takes a unit; otherwise `String(value)`.
+
+## How it works
+
+React's unitless list, matched after converting to camelCase.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX } from "sinwan-compiler";
+
+const { code } = transformJSX(
+  `export function Card() { return <div style={{ padding: 12, marginTop: 0, opacity: 0.5, lineHeight: 1.4, "--gap": 4 }}>x</div>; }`,
+  "/app/Card.tsx",
+);
+console.log(code.match(/html: "((?:[^"\\]|\\.)*)"/)?.[1]); // <div style=\"padding:12px;margin-top:0;opacity:0.5;line-height:1.4;--gap:4\">x</div>
+```
+
+## Pitfalls
+
+- `lineHeight: 2` is twice the font size; write `"2px"` for pixels.
+
+## Related
+
+- llms.transform.txt — static styles in templates

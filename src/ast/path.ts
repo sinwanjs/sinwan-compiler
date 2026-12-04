@@ -660,6 +660,15 @@ export class Path {
       this.key === "local"
     )
       return false;
+    // `import { X as Y }`: `X` names the other module's export, never a local
+    // binding (a local `function X` is not read here).
+    if (t.isImportSpecifier(parent) && this.key === "imported") return false;
+    if (t.isExportSpecifier(parent)) {
+      // `export { A as B }`: `B` is this module's export name, not a read.
+      if (this.key === "exported") return false;
+      // `export { X } from "./x"`: `X` is the other module's binding.
+      if (this.key === "local" && this.parentPath?.parent?.source) return false;
+    }
     if (
       t.isObjectProperty(parent) &&
       this.key === "key" &&

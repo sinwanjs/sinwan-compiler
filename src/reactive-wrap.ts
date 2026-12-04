@@ -8,7 +8,10 @@
  * Supported reactive sources:
  *   - `createMutable` / `createStore` from `sinway`
  *   - `signal` / `computed` from `sinwan/reactivity`
- *   - `useState` from `sinwan/react`
+ *   - `useState` from `sinwan/react`, and the other `sinwan/react` hooks that
+ *     return getters (`useReducer`, `useOptimistic`, `useTransition`,
+ *     `useActionState`, `useDeferredValue`, `useSyncExternalStore`,
+ *     `useFormStatus`)
  *   - `.value` reads of signals returned from other modules (`useTheme`,
  *     `inject`, custom hooks) even when those identifiers were not created
  *     by a local `signal()` call
@@ -45,22 +48,46 @@ import {
 export interface ImportNames {
   createMutable: Set<string>;
   createStore: Set<string>;
+  /** sinway `persistStore`: a store tuple like `createStore`, its third element is the persist API. */
+  persistStore: Set<string>;
   signal: Set<string>;
   computed: Set<string>;
   useState: Set<string>;
   useFetch: Set<string>;
   cc: Set<string>;
+  /**
+   * `sinwan/react` hooks that return a getter or an object of getters
+   * (`useDeferredValue`, `useSyncExternalStore`, `useFormStatus`): their calls
+   * in JSX (`deferred()`, `pending()`) are getter reads.
+   */
+  reactHooks: Set<string>;
   /** Module-level objects whose member calls are reactive (`i18n.t("x")`); see `collectReactiveImports`. */
   reactiveObjects: Set<string>;
+  /** Module-level or imported sinway stores: property reads are reactive (`cart.items.length`). */
+  reactiveStores: Set<string>;
+  /** Module-level or imported `createStore` handles: `api.store.<x>` reads are reactive. */
+  reactiveStoreApis: Set<string>;
   /** Module-level functions whose calls are reactive (`t("x")`). */
   reactiveFunctions: Set<string>;
 }
 
 const REACTIVE_SOURCE_MODULES: Record<string, Set<string>> = {
-  sinway: new Set(["createMutable", "createStore"]),
+  sinway: new Set(["createMutable", "createStore", "persistStore"]),
   "sinwan/reactivity": new Set(["signal", "computed"]),
-  "sinwan/react": new Set(["useState"]),
+  "sinwan/react": new Set([
+    "useState",
+    "useReducer",
+    "useOptimistic",
+    "useTransition",
+    "useActionState",
+    "useDeferredValue",
+    "useSyncExternalStore",
+    "useFormStatus",
+  ]),
   "sinwan/hook": new Set(["useFetch"]),
+  // The router and its live views: every property read on them is reactive
+  // (`router.path`, `params.id`, `query.get("q")`), like a sinway store.
+  "sinwan-router": new Set(["useRouter", "createRouter", "useParams", "useSearchParams"]),
 };
 
 function addImportLocal(
@@ -71,12 +98,32 @@ function addImportLocal(
   switch (imported) {
     case "createMutable":
     case "createStore":
+    case "persistStore":
     case "signal":
     case "computed":
     case "useState":
     case "useFetch":
     case "cc":
       names[imported].add(local);
+      break;
+    // Same shape as `useState`: an array whose first element is a getter.
+    case "useReducer":
+    case "useOptimistic":
+    case "useTransition":
+    case "useActionState":
+      names.useState.add(local);
+      break;
+    case "useDeferredValue":
+    case "useSyncExternalStore":
+    case "useFormStatus":
+      names.reactHooks.add(local);
+      break;
+    // sinwan-router: the result is read like a `createMutable` store.
+    case "useRouter":
+    case "createRouter":
+    case "useParams":
+    case "useSearchParams":
+      names.createMutable.add(local);
       break;
   }
 }
@@ -148,12 +195,16 @@ export function trackReactiveImports(
   const names: ImportNames = {
     createMutable: new Set(),
     createStore: new Set(),
+    persistStore: new Set(),
     signal: new Set(),
     computed: new Set(),
     useState: new Set(),
     useFetch: new Set(),
     cc: new Set(),
+    reactHooks: new Set(),
     reactiveObjects: reactive.objects,
+    reactiveStores: reactive.stores,
+    reactiveStoreApis: reactive.storeApis,
     reactiveFunctions: reactive.functions,
   };
 
@@ -622,11 +673,27 @@ const REACTIVE_OBJECT_FACTORIES: Record<string, Set<string>> = {
 };
 
 /**
+ * Store factories (sinway): every property read on their result is reactive.
+ * `"single"`: the store is the result (`createMutable`); `"tuple"`: it is the
+ * first element (`const [state, setState] = persistStore(…)`); `"tupleApi"`:
+ * also the third element is a handle whose `store` is the store
+ * (`const [state, setState, api] = createStore(…)`: `api.store.x`).
+ */
+type StoreShape = "single" | "tuple" | "tupleApi";
+const STORE_FACTORIES: Record<string, Record<string, StoreShape>> = {
+  sinway: { createMutable: "single", createStore: "tupleApi", persistStore: "tuple" },
+  // A module-level (or imported) router: `router.path` reads are reactive.
+  "sinwan-router": { createRouter: "single" },
+};
+
+/**
  * How a reactive module-level value is called:
  * - "object": member calls are reactive — `i18n.t("x")`, `presence.isOnline(id)`
  * - "function": direct calls are reactive — `t("x")`
+ * - "store": a sinway store — property reads are reactive — `cart.items.length`
+ * - "storeApi": a `createStore` handle — `api.store.<x>` reads are reactive
  */
-type ReactiveExportKind = "object" | "function";
+type ReactiveExportKind = "object" | "function" | "store" | "storeApi";
 
 interface ReactiveModule {
   /** Module-level names (declared or imported) that are reactive. */
@@ -638,6 +705,10 @@ interface ReactiveModule {
 export interface ReactiveImports {
   objects: Set<string>;
   functions: Set<string>;
+  /** Module-level or imported sinway stores (`cart.items` reads are reactive). */
+  stores: Set<string>;
+  /** Module-level or imported `createStore` handles (`api.store.items` reads are reactive). */
+  storeApis: Set<string>;
 }
 
 type ResolveImport =
@@ -684,6 +755,7 @@ function analyzeReactiveModule(
   const locals = new Map<string, ReactiveExportKind>();
   const exports = new Map<string, ReactiveExportKind>();
   const factories = new Set<string>();
+  const storeFactories = new Map<string, StoreShape>();
   const imports = new Map<string, { source: string; imported: string }>();
   const resolvedImports = new Map<string, ReactiveExportKind | null>();
 
@@ -726,6 +798,21 @@ function analyzeReactiveModule(
     for (const d of declaration.declarations) {
       const id = d.id as t.Node;
       const init = d.init ? t.unwrapParens(d.init as t.Node) : null;
+      const storeShape =
+        init && t.isCallExpression(init) && t.isIdentifier(init.callee)
+          ? storeFactories.get(init.callee.name)
+          : undefined;
+      if (storeShape === "single" && t.isIdentifier(id)) {
+        locals.set(id.name, "store");
+        continue;
+      }
+      if ((storeShape === "tuple" || storeShape === "tupleApi") && t.isArrayPattern(id)) {
+        const first = id.elements[0];
+        if (first && t.isIdentifier(first)) locals.set(first.name, "store");
+        const third = id.elements[2];
+        if (storeShape === "tupleApi" && third && t.isIdentifier(third)) locals.set(third.name, "storeApi");
+        continue;
+      }
       if (t.isIdentifier(id)) {
         if (isAnnotated) {
           locals.set(id.name, reactiveKindOfInit(init));
@@ -754,11 +841,13 @@ function analyzeReactiveModule(
       const source = t.moduleSourceValue(stmt.source);
       if (!source) continue;
       const factoryNames = REACTIVE_OBJECT_FACTORIES[source];
+      const storeNames = STORE_FACTORIES[source];
       for (const spec of stmt.specifiers ?? []) {
         if (t.isImportSpecifier(spec)) {
           const imported = t.importedBindingName(spec.imported);
           if (!imported) continue;
           if (factoryNames?.has(imported)) factories.add(spec.local.name);
+          else if (storeNames?.[imported]) storeFactories.set(spec.local.name, storeNames[imported]);
           else imports.set(spec.local.name, { source, imported });
         } else if (t.isImportDefaultSpecifier(spec)) {
           imports.set(spec.local.name, { source, imported: "default" });
@@ -836,6 +925,8 @@ function analyzeReactiveModule(
 function collectPatternNames(pattern: t.Node, into: string[]): void {
   if (t.isIdentifier(pattern)) {
     into.push(pattern.name);
+  } else if (t.isArrayPattern(pattern)) {
+    for (const element of pattern.elements) if (element) collectPatternNames(element as t.Node, into);
   } else if (t.isObjectPattern(pattern)) {
     for (const prop of pattern.properties) {
       if (t.isObjectProperty(prop)) {
@@ -909,10 +1000,14 @@ export function collectReactiveImports(
     new Map(),
     true,
   );
-  const result: ReactiveImports = { objects: new Set(), functions: new Set() };
-  for (const [name, kind] of locals) {
-    (kind === "object" ? result.objects : result.functions).add(name);
-  }
+  const result: ReactiveImports = { objects: new Set(), functions: new Set(), stores: new Set(), storeApis: new Set() };
+  const setOf: Record<ReactiveExportKind, Set<string>> = {
+    object: result.objects,
+    function: result.functions,
+    store: result.stores,
+    storeApi: result.storeApis,
+  };
+  for (const [name, kind] of locals) setOf[kind].add(name);
   reactiveImportsByAst.set(ast, result);
   return result;
 }
@@ -956,6 +1051,12 @@ export interface SignalObjectBinding {
 
 export interface PropBinding {
   kind: "prop";
+  /**
+   * For a props object (`props`): the props known to receive reactive
+   * values (analyzer metadata, the local call graph). `props.<name>` is a
+   * reactive read only for these; absent: every prop read is reactive.
+   */
+  names?: ReadonlySet<string>;
 }
 
 /** A module-level object whose member calls read signals (`i18n.t("x")`, any arguments). */
@@ -968,6 +1069,11 @@ export interface ReactiveFunctionBinding {
   kind: "reactiveFunction";
 }
 
+/** A `createStore` handle (`const [, , api] = createStore(…)`): `api.store.<x>` reads are reactive. */
+export interface StoreApiBinding {
+  kind: "storeApi";
+}
+
 export type Binding =
   | MutableBinding
   | SignalBinding
@@ -977,7 +1083,8 @@ export type Binding =
   | SignalObjectBinding
   | PropBinding
   | ReactiveObjectBinding
-  | ReactiveFunctionBinding;
+  | ReactiveFunctionBinding
+  | StoreApiBinding;
 
 export interface ReactiveScope {
   bindings: Map<string, Binding>;
@@ -994,7 +1101,7 @@ function isReactiveSourceCall(
   if (names.createMutable.has(callee.name)) {
     return { kind: "mutable", isArray: false };
   }
-  if (names.createStore.has(callee.name)) {
+  if (names.createStore.has(callee.name) || names.persistStore.has(callee.name)) {
     return { kind: "mutable", isArray: true };
   }
   if (names.signal.has(callee.name)) {
@@ -1059,13 +1166,53 @@ function resolvesToModuleLevel(path: NodePath, name: string): boolean {
   return scope?.path.node.type === "Program";
 }
 
+/**
+ * The names a function declares itself: parameters, and declarations in its
+ * body outside nested functions (`const cart = …` shadows a module-level
+ * `cart`; the lexical scope of the function does not hold its body's block
+ * declarations).
+ */
+function ownDeclaredNames(path: NodePath): Set<string> {
+  const declared = new Set<string>();
+  const fn = path.node as { params?: t.Node[] };
+  const names: string[] = [];
+  for (const param of fn.params ?? []) collectPatternNames(param, names);
+  path.traverse({
+    Function(p) {
+      if (p.node !== path.node) p.skip();
+    },
+    VariableDeclarator(p: any) {
+      collectPatternNames(p.node.id as t.Node, names);
+    },
+  });
+  for (const name of names) declared.add(name);
+  return declared;
+}
+
 /** Reactive imports and module-level reactive values, unless the function shadows them. */
 function seedReactiveImports(path: NodePath, names: ImportNames, scope: ReactiveScope): void {
+  if (
+    names.reactiveObjects.size +
+      names.reactiveFunctions.size +
+      names.reactiveStores.size +
+      names.reactiveStoreApis.size ===
+    0
+  ) {
+    return;
+  }
+  const own = ownDeclaredNames(path);
+  const visible = (name: string) => !own.has(name) && resolvesToModuleLevel(path, name);
   for (const name of names.reactiveObjects) {
-    if (resolvesToModuleLevel(path, name)) scope.bindings.set(name, { kind: "reactiveObject" });
+    if (visible(name)) scope.bindings.set(name, { kind: "reactiveObject" });
   }
   for (const name of names.reactiveFunctions) {
-    if (resolvesToModuleLevel(path, name)) scope.bindings.set(name, { kind: "reactiveFunction" });
+    if (visible(name)) scope.bindings.set(name, { kind: "reactiveFunction" });
+  }
+  for (const name of names.reactiveStores) {
+    if (visible(name)) scope.bindings.set(name, { kind: "mutable", root: name, path: [] });
+  }
+  for (const name of names.reactiveStoreApis) {
+    if (visible(name)) scope.bindings.set(name, { kind: "storeApi" });
   }
 }
 
@@ -1109,10 +1256,21 @@ function trackLocalScopeBindings(
       const source = isReactiveSourceCall(init, names);
       if (source) {
         if (source.isArray) {
-          if (t.isArrayPattern(id) && id.elements[0]) {
+          if (t.isArrayPattern(id)) {
             const first = id.elements[0];
-            if (t.isIdentifier(first)) {
+            if (first && t.isIdentifier(first)) {
               scope.bindings.set(first.name, { kind: source.kind } as Binding);
+            }
+            // `const [state, setState, api] = createStore(…)`: `api.store.x` is a store read.
+            const third = id.elements[2];
+            if (
+              third &&
+              t.isIdentifier(third) &&
+              t.isCallExpression(init) &&
+              t.isIdentifier(init.callee) &&
+              names.createStore.has(init.callee.name)
+            ) {
+              scope.bindings.set(third.name, { kind: "storeApi" });
             }
           }
           return;
@@ -1227,7 +1385,10 @@ function trackPropBindings(
 ): void {
   if (!params || reactiveProps.size === 0) return;
   if (t.isIdentifier(params)) {
-    scope.bindings.set(params.name, { kind: "prop" });
+    scope.bindings.set(
+      params.name,
+      reactiveProps.has("*") ? { kind: "prop" } : { kind: "prop", names: reactiveProps },
+    );
   } else if (t.isObjectPattern(params)) {
     for (const prop of params.properties) {
       if (t.isObjectProperty(prop) && t.isIdentifier(prop.value)) {
@@ -1372,6 +1533,15 @@ function isSignalValuePath(path: string[]): boolean {
 }
 
 /**
+ * `props.<name>…` path (without `props`) that reads `.value` on the prop or on
+ * an object under it (`["visible", "value"]`, `["api", "flag", "value"]`): the
+ * prop is the same object every render, but the signal's value is not.
+ */
+function readsSignalValueBelowProp(path: string[]): boolean {
+  return path.indexOf("value", 1) !== -1;
+}
+
+/**
  * Walk a (possibly optional / non-null-asserted) member-expression chain to its
  * root identifier, returning the root name and the property path.
  *
@@ -1428,8 +1598,10 @@ function isReactiveRead(node: t.Node, scope: ReactiveScope): boolean {
     if (!binding) return false;
     // Treat destructured mutable property values and prop values as reactive reads.
     // The root mutable object itself is not wrapped so it can be passed around.
+    // A props object with known reactive `names` is such a root: its member
+    // reads decide (`props.title`), not the bare identifier.
     if (binding.kind === "prop") {
-      return true;
+      return !binding.names;
     }
     if (binding.kind === "mutable" && binding.path.length > 0) {
       return true;
@@ -1448,12 +1620,19 @@ function isReactiveRead(node: t.Node, scope: ReactiveScope): boolean {
     return isSignalValuePath(rootPath.path);
   }
 
-  // Prop reads (including nested member expressions like props.user.name) are reactive.
+  // Prop reads (including nested member expressions like props.user.name) are
+  // reactive, except props the analysis proved static (`names`). A static
+  // prop can still hold a signal: `.value` below it is a reactive read.
   if (binding.kind === "prop") {
-    return true;
+    const first = rootPath.path[0];
+    if (!binding.names || first === undefined || binding.names.has(first)) return true;
+    return readsSignalValueBelowProp(rootPath.path);
   }
   if (binding.kind === "mutable") {
     return true;
+  }
+  if (binding.kind === "storeApi") {
+    return rootPath.path[0] === "store" && rootPath.path.length >= 2;
   }
   if (binding.kind === "signal" || binding.kind === "computed") {
     return rootPath.path[0] === "value";
@@ -1467,6 +1646,99 @@ function isReactiveRead(node: t.Node, scope: ReactiveScope): boolean {
   return false;
 }
 
+// ─── Store list items ──────────────────────────────────────
+
+/** Array methods whose callback receives an item as its first argument. */
+const ITEM_CALLBACK_METHODS = new Set(["map", "flatMap", "forEach", "filter", "find", "findLast", "some", "every"]);
+/** Array methods that return (some of) the array's own items. */
+const ITEM_PRESERVING_METHODS = new Set(["filter", "slice", "concat", "toSorted", "toReversed", "toSpliced"]);
+
+/**
+ * Whether `node` is a sinway store array (or a filtered/sliced view of one):
+ * its items are store proxies, so reads on an item are reactive.
+ */
+function isStoreList(node: t.Node, scope: ReactiveScope): boolean {
+  let current: t.Node = t.unwrapParens(node);
+  for (;;) {
+    if (t.isTSNonNullExpression(current)) {
+      current = current.expression;
+    } else if (t.isChainExpression(current)) {
+      current = t.unwrapChain(current);
+    } else if (
+      t.isCallExpression(current) &&
+      isMemberLike(current.callee) &&
+      !(current.callee as { computed?: boolean }).computed &&
+      t.isIdentifier((current.callee as { property: t.Node }).property) &&
+      ITEM_PRESERVING_METHODS.has(((current.callee as { property: t.Identifier }).property).name)
+    ) {
+      current = (current.callee as { object: t.Node }).object;
+    } else {
+      break;
+    }
+  }
+  if (t.isIdentifier(current)) return scope.bindings.get(current.name)?.kind === "mutable";
+  if (!isMemberLike(current)) return false;
+  const rootPath = getMemberExpressionRootAndPath(current);
+  if (!rootPath) return false;
+  const binding = scope.bindings.get(rootPath.root);
+  if (binding?.kind === "mutable") return true;
+  return binding?.kind === "storeApi" && rootPath.path[0] === "store" && rootPath.path.length >= 2;
+}
+
+/**
+ * The list a render callback iterates: `each` of `<For each={list}>{(item) => …}</For>`,
+ * or `list` of `list.map((item) => …)` (and the other item callbacks).
+ */
+function iteratedListOf(fnPath: NodePath): t.Node | null {
+  const fn = fnPath.node;
+  const parent = (fnPath as { parentPath?: NodePath | null }).parentPath;
+  if (!parent) return null;
+  if (t.isJSXExpressionContainer(parent.node)) {
+    const element = (parent as { parentPath?: NodePath | null }).parentPath?.node;
+    if (!element || !t.isJSXElement(element)) return null;
+    const name = element.openingElement.name;
+    if (!t.isJSXIdentifier(name) || name.name !== "For") return null;
+    for (const attr of element.openingElement.attributes ?? []) {
+      if (
+        t.isJSXAttribute(attr) &&
+        (attr.name as t.JSXIdentifier).name === "each" &&
+        t.isJSXExpressionContainer(attr.value)
+      ) {
+        return attr.value.expression as t.Node;
+      }
+    }
+    return null;
+  }
+  if (t.isCallExpression(parent.node) && parent.node.arguments[0] === fn) {
+    const callee = t.unwrapParens(parent.node.callee as t.Node);
+    if (
+      isMemberLike(callee) &&
+      !(callee as { computed?: boolean }).computed &&
+      t.isIdentifier((callee as { property: t.Node }).property) &&
+      ITEM_CALLBACK_METHODS.has((callee as { property: t.Identifier }).property.name)
+    ) {
+      return (callee as { object: t.Node }).object;
+    }
+  }
+  return null;
+}
+
+/**
+ * A render callback over a store list (`<For each={state.todos}>{(todo) => …}`,
+ * `state.todos.map((todo) => …)`): its item parameter is a store value, so
+ * `todo.title` in its JSX is a reactive read. `enclosing` is the scope of the
+ * function that contains the callback. Destructured parameters are copies
+ * and stay plain.
+ */
+function bindStoreItemParam(fnPath: NodePath, scope: ReactiveScope, enclosing: ReactiveScope | undefined): void {
+  const param = (fnPath.node as { params?: t.Node[] }).params?.[0];
+  if (!enclosing || !param || !t.isIdentifier(param)) return;
+  const list = iteratedListOf(fnPath);
+  if (list && isStoreList(list, enclosing)) {
+    scope.bindings.set(param.name, { kind: "mutable", root: param.name, path: [] });
+  }
+}
+
 /** `t("x")` or `i18n.t("x")` on a reactive import: a read of signals, without side effects. */
 function isReactiveImportCall(node: t.Node, scope: ReactiveScope): boolean {
   const call = t.unwrapCall(node);
@@ -1476,6 +1748,14 @@ function isReactiveImportCall(node: t.Node, scope: ReactiveScope): boolean {
   if (!isMemberLike(callee)) return false;
   const rootPath = getMemberExpressionRootAndPath(callee);
   return !!rootPath && scope.bindings.get(rootPath.root)?.kind === "reactiveObject";
+}
+
+/**
+ * A hook name (`use`, `useId`, `useTheme`): a call to it is setup work, never
+ * a getter read, so it is not wrapped (`id={useId()}` runs during setup).
+ */
+function isHookName(name: string): boolean {
+  return name === "use" || /^use[A-Z0-9]/.test(name);
 }
 
 function isGetterCall(
@@ -1489,6 +1769,7 @@ function isGetterCall(
     const binding = scope.bindings.get(callee.name);
     if (binding?.kind === "getter" || binding?.kind === "reactiveFunction") return true;
     if (binding) return false;
+    if (isHookName(callee.name)) return false;
     return (call as { arguments: unknown[] }).arguments.length === 0;
   }
   if (
@@ -1496,6 +1777,7 @@ function isGetterCall(
     !callee.computed &&
     t.isIdentifier(callee.property)
   ) {
+    if (isHookName(callee.property.name)) return false;
     const rootPath = getMemberExpressionRootAndPath(callee);
     // `i18n.t("x")`: a method of a reactive object reads signals, whatever its arguments.
     if (rootPath && scope.bindings.get(rootPath.root)?.kind === "reactiveObject") return true;
@@ -1549,8 +1831,18 @@ export function isReactiveValue(node: t.Node, scope: ReactiveScope): boolean {
     return isSignalValuePath(rootPath.path);
   }
 
-  if (binding.kind === "prop" || binding.kind === "mutable") {
+  if (binding.kind === "prop") {
+    // Props the analysis proved static (`names`) are plain reads, unless a
+    // signal under them is read (`props.visible.value`).
+    const first = rootPath.path[0];
+    if (!binding.names || first === undefined || binding.names.has(first)) return true;
+    return readsSignalValueBelowProp(rootPath.path);
+  }
+  if (binding.kind === "mutable") {
     return true;
+  }
+  if (binding.kind === "storeApi") {
+    return rootPath.path[0] === "store" && rootPath.path.length >= 2;
   }
   if (binding.kind === "signal" || binding.kind === "computed") {
     return rootPath.path[0] === "value";
@@ -1804,6 +2096,40 @@ function isReactiveComponentProp(
   const importedProps = importedReactiveProps.get(componentName);
   if (!importedProps) return false;
   return importedProps.has(attributeName);
+}
+
+/**
+ * `(_$event) => { const _$handler = EXPR; return typeof _$handler === "function"
+ * ? _$handler.call(_$event.currentTarget, _$event) : undefined; }`: evaluates
+ * the handler expression on each event (delegation calls handlers with the
+ * element as `this`, kept here).
+ */
+function eventDispatcher(expr: t.Expression): t.Expression {
+  const event = t.identifier("_$event");
+  const handler = t.identifier("_$handler");
+  return t.arrowFunctionExpression(
+    [event],
+    t.blockStatement([
+      t.variableDeclaration("const", [t.variableDeclarator(handler, expr)]),
+      t.returnStatement(
+        t.conditionalExpression(
+          t.binaryExpression(
+            "===",
+            t.unaryExpression("typeof", t.identifier("_$handler")),
+            t.stringLiteral("function"),
+          ),
+          t.callExpression(
+            t.memberExpression(t.identifier("_$handler"), t.identifier("call")),
+            [
+              t.memberExpression(t.identifier("_$event"), t.identifier("currentTarget")),
+              t.identifier("_$event"),
+            ],
+          ),
+          t.identifier("undefined"),
+        ),
+      ),
+    ]),
+  );
 }
 
 function shouldWrap(expr: t.Expression, scope: ReactiveScope): boolean {
@@ -3203,12 +3529,16 @@ export function wrapReactiveExpressions(
   const names: ImportNames = {
     createMutable: new Set(),
     createStore: new Set(),
+    persistStore: new Set(),
     signal: new Set(),
     computed: new Set(),
     useState: new Set(),
     useFetch: new Set(),
     cc: new Set(),
+    reactHooks: new Set(),
     reactiveObjects: reactiveImports.objects,
+    reactiveStores: reactiveImports.stores,
+    reactiveStoreApis: reactiveImports.storeApis,
     reactiveFunctions: reactiveImports.functions,
   };
   const componentFunctions = new Set<t.Function>();
@@ -3360,6 +3690,8 @@ export function wrapReactiveExpressions(
         scope,
         options.derivedLocals === true && componentFunctions.has(p.node),
       );
+      const enclosingFn = p.findParent((pp: any) => pp.isFunction());
+      bindStoreItemParam(p, scope, enclosingFn ? localScopes.get(enclosingFn.node) : undefined);
       localScopes.set(p.node, scope);
     },
 
@@ -3494,6 +3826,12 @@ export function wrapReactiveExpressions(
           const expr = exprPath.node.expression as t.Expression;
           const compInfo = getComponentExpressionInfo(exprPath);
           if (compInfo.attributeName?.startsWith("on")) {
+            // An intrinsic element's handler that depends on reactive state
+            // (`onclick={mode.value === "a" ? save : cancel}`): handlers are
+            // bound once, so pick the handler when the event fires.
+            if (!compInfo.isComponent && shouldWrap(expr, scope)) {
+              exprPath.replaceWith(t.jsxExpressionContainer(eventDispatcher(expr)));
+            }
             return;
           }
           if (compInfo.isComponent && compInfo.attributeName !== null) {

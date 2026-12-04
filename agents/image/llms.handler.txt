@@ -1,0 +1,64 @@
+# sinwan-compiler/image — handler
+
+> Source: src/image/handler.ts · Import: `sinwan-compiler/image` · Types: dist/image/handler.d.ts
+
+## Purpose
+
+The on-demand image endpoint for **runtime** `<Img>` sources (`src={product.photo}`, remote URLs): `GET /_sinwan/image?url=<src>&w=<width>&q=<quality>[&f=<format>]` returns the resized, re-encoded image. Mount it in your Bun server; the runtime's `defaultLoader` builds these URLs (sinwan: image/llms.props.txt).
+
+## API
+
+### `createImageHandler(options?: Partial<ImageConfig>): ImageHandler` — public
+
+`ImageHandler` = `(request: Request) => Promise<Response>`. Checks, in order: `url` present; `w` one of `deviceSizes`/`imageSizes` and `q` one of `qualities` (else 400); a remote `url` matches `remotePatterns` (else 403); the source exists (else 404) and is under `maxInputBytes`/`maxPixels`. Picks the format (`f`, else from `Accept`), encodes through the cache, and answers `200` with `Cache-Control: public, max-age=<cacheTTL>` and `Vary: Accept`; errors are `text/plain`, `no-store`. Local sources are read from `publicDir`; remote ones fetched with `fetchTimeoutMs`.
+
+### `DEFAULT_IMAGE_PATH = "/_sinwan/image"` — public
+
+The route the runtime uses by default.
+
+### `negotiateFormat(accept, sourceFormat, avif): OutputFormat` — public
+
+AVIF when accepted and encodable, else WebP when accepted, else the source's format.
+
+### `matchesRemotePattern(url: URL, patterns): boolean` — public
+
+Whether a remote URL is allowed: protocol, hostname (exact, or `*.example.com` for subdomains), port, path prefix.
+
+## How it works
+
+The same pipeline and cache as build-time assets (image/llms.pipeline.txt, image/llms.cache.txt).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { createImageHandler } from "sinwan-compiler/image";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "app-"));
+mkdirSync(join(root, "public/photos"), { recursive: true });
+writeFileSync(join(root, "public/photos/tea.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAVElEQVR4nO3RQQ0AIAwEQZSgsxKRhQgeE5JNTkA7u/acr7f4BT2gCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSswXvFlF4M/8JdEPW2XAAAAAElFTkSuQmCC", "base64"));
+const images = createImageHandler({ root, imageSizes: [32, 64] });
+// In a server: Bun.serve({ routes: { "/_sinwan/image": images } })
+const get = (query: string) => images(new Request(`http://localhost/_sinwan/image?${query}`, { headers: { accept: "image/webp" } }));
+
+const ok = await get("url=%2Fphotos%2Ftea.png&w=32&q=75");
+console.log(ok.status, ok.headers.get("content-type"), ok.headers.get("cache-control")); // 200 image/webp public, max-age=86400
+const bad = await get("url=%2Fphotos%2Ftea.png&w=33&q=75");
+console.log(bad.status, await bad.text()); // 400 "w" must be one of 32, 64, 640, 750, 828, 1080, 1200, 1920, 2048, 3840.
+const remote = await get("url=https%3A%2F%2Fevil.example%2Fa.png&w=32&q=75");
+console.log(remote.status, await remote.text()); // 403 Remote images from evil.example are not allowed (add it to images.remotePatterns).
+```
+
+## Pitfalls
+
+- **Mount it**, or every runtime `<Img>` is a 404; and give it the same sizes and qualities as the browser's `configureImages`.
+- Allow remote origins explicitly (`remotePatterns`); none are allowed by default.
+- Put a CDN or a `Cache-Control`-aware proxy in front for high traffic; files are cached on disk, not in memory.
+
+## Related
+
+- image/llms.options.txt — `ImageConfig`
+- sinwan: image/llms.index.txt — runtime sources

@@ -1,0 +1,64 @@
+# sinwan-compiler — ast (internal)
+
+> Source: src/ast/ (generate.ts, index.ts, node.ts, parse.ts, path.ts, traverse.ts, types.ts) · Import: `sinwan-compiler` (`parse`, `generate` and their option/result types, since 1.5.1); the rest internal · Types: dist/ast/*.d.ts
+
+## Purpose
+
+The compiler's own AST layer: parse TS/TSX with **oxc-parser** into ESTree / TS-ESTree, walk and mutate it through a small Babel-shaped `Path`/`Scope` API, build nodes, and print with **esrap**. Every pass (auto-`cc`, live destructure, reactive wrap, hoisting, `<Img>`, the analyzer) works on it. `parse` and `generate` are exported so the AST-level passes (`autoWrapComponents`, `rewriteLiveCcDestructure`, `wrapReactiveExpressions`, the analysis helpers) can be used alone; the rest is internal.
+
+## API
+
+### parse.ts
+
+`parse(code, options?: ParseOptions): File` — always parses as TSX (JSX and TypeScript in any file); comments are attached to nodes as `leadingComments`/`trailingComments` (a JSX `{/* comment */}` stays on its empty expression). `ParseOptions`: `sourceType`, `plugins` (ignored, kept for the old Babel shape), `sourceFilename`, `allowReturnOutsideFunction`, `errorRecovery`. Throws on a syntax error. `asProgram(parsed)` checks and narrows oxc's result.
+
+### generate.ts
+
+`generate(ast, options?: GenerateOptions): GenerateResult` — prints with esrap (`esrap/languages/tsx`, double quotes) and returns `{ code, map }`.
+
+### node.ts (types)
+
+`Node`, `Program`, `File`, `Expression`, `Statement`, `LVal`, `Function`, `Identifier`, `Literal`, `Comment`, `SourceLocation`; `isAstNode(value)`.
+
+### path.ts and traverse.ts
+
+`traverse(ast, visitors: Visitors | TraverseOptions)` — visits nodes by type (oxc visitor keys) with `NodePath`s: `node`, `parent`, `parentPath`, `scope`, `get(key)`, `replaceWith`, `replaceWithMultiple`, `skip()`, `stop()`, `traverse(subVisitors)`, `findParent(test)`, `getFunctionParent()`, and `isX()` checks (`isIdentifier()`, `isReferencedIdentifier()`, `isJSXElement()`…). `Scope` (`getBinding(name)`, `crawl()`, `register(…)`) and `Binding` (the declaring path and references). `singlePath(node)` makes a path for one detached node. Types: `Path`, `NodePath`, `VisitorFn`, `Visitors`, `TraverseOptions`. `traverse.ts` re-exports these.
+
+### types.ts (namespace `t`)
+
+Builders: `identifier`, `stringLiteral`, `numericLiteral`, `booleanLiteral`, `nullLiteral`, `callExpression`, `memberExpression`, `arrowFunctionExpression`, `functionExpression`, `functionDeclaration`, `variableDeclarator`, `variableDeclaration`, `arrayExpression`, `objectExpression`, `objectProperty`, `objectPattern`, `restElement`, `arrayPattern`, `assignmentPattern`, `importSpecifier`, `importDeclaration`, `exportNamedDeclaration`, `exportDefaultDeclaration`, `jsxExpressionContainer`, `blockStatement`, `returnStatement`, `binaryExpression`, `conditionalExpression`, `unaryExpression`, `tsNonNullExpression`, `tsAsExpression`, `tsTypeAssertion`.
+
+Guards: `isNode`, `isIdentifier`, `isLiteral`, `isStringLiteral`, `isNumericLiteral`, `isBooleanLiteral`, `isNullLiteral`, `isTemplateLiteral`, `isCallExpression`, `isOptionalCallExpression`, `isMemberExpression`, `isOptionalMemberExpression`, `isChainExpression`, `isParenthesizedExpression`, `isObjectExpression`, `isObjectProperty`, `isObjectPattern`, `isArrayPattern`, `isRestElement`, `isSpreadElement`, `isAssignmentPattern`, `isBlockStatement`, `isVariableDeclaration`, `isVariableDeclarator`, `isFunctionDeclaration`, `isFunctionExpression`, `isArrowFunctionExpression`, `isFunction`, `isImportDeclaration`, `isImportSpecifier`, `isImportDefaultSpecifier`, `isImportNamespaceSpecifier`, `isExportSpecifier`, `isClassDeclaration`, `isJSXElement`, `isJSXFragment`, `isJSXIdentifier`, `isJSXOpeningElement`, `isJSXMemberExpression`, `isJSXAttribute`, `isJSXSpreadAttribute`, `isJSXExpressionContainer`, `isJSXEmptyExpression`, `isTSNonNullExpression`, `isTSAsExpression`, `isTSTypeAssertion`, `isTSSatisfiesExpression`, `isTSTypeAnnotation`, `isExpression`, `assertExpression`.
+
+Helpers: `unwrapChain`, `unwrapParens`, `unwrapCall` (through `ChainExpression`, parentheses, optional calls), `templateElementRaw`, `importedBindingName`, `moduleSourceValue`.
+
+Node types: `MemberExpression`, `OptionalMemberExpression`, `CallExpression`, `OptionalCallExpression`, `ArrowFunctionExpression`, `FunctionExpression`, `FunctionDeclaration`, `ObjectPattern`, `ObjectExpression`, `VariableDeclarator`, `VariableDeclaration`, `ExportNamedDeclaration`, `ImportDeclaration`, `JSXElement`, `JSXAttribute`, `JSXOpeningElement`, `JSXIdentifier`, `JSXMemberExpression`, `JSXSpreadAttribute`, `BlockStatement`, `StringLiteral`.
+
+### index.ts
+
+Re-exports `parse`, `generate`, `traverse`, `Path`, `Scope`, `Binding`, `singlePath`, the node types, and `types.ts` as `t`.
+
+## How it works
+
+ESTree shapes, not Babel's: `Literal` (not `StringLiteral`), `Property` (not `ObjectProperty`), `ChainExpression` around optional chains, `ParenthesizedExpression` kept: passes unwrap them with the helpers above.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX } from "sinwan-compiler";
+
+// Comments survive parse → passes → print (they carry pragmas such as /* sinwan-snapshot */).
+const { code, map } = transformJSX(`/* keep me */\nexport const total = (a: number, b?: number) => a + (b ?? 0);`, "/app/math.ts");
+console.log(code.trim()); // /* keep me */ export const total = (a: number, b?: number) => a + (b ?? 0);
+console.log(map !== undefined); // true
+```
+
+## Pitfalls
+
+- `isReferencedIdentifier()` is false for declaration names and for specifier names that point at another module: `imported` in `import { X as Y }`, `exported` in `export { A as B }`, `local` in `export { X } from "./x"` (the `local` of a plain `export { X }` is a reference). Before 1.5.1 those other-module names were references, so `Binding.referencePaths` could hold an import specifier.
+- Use `parse` from this package for the AST-level passes: they expect its node shapes and attached comments, not another parser's.
+
+## Related
+
+- llms.transform.txt — the passes that use it

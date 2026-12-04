@@ -1,0 +1,40 @@
+# sinwan-compiler — bin
+
+> Source: src/bin.ts · Import: none (the `sinwan` binary: `package.json` "bin" → `dist/bin.js`) · Types: dist/bin.d.ts
+
+## Purpose
+
+The entry of the `sinwan` command (`sinwan analyze [root] [outFile]`, `bunx sinwan-compiler analyze …`). It runs the CLI (llms.cli.txt) when the file is executed, and does nothing when it is imported.
+
+## API
+
+No exports. The module calls `runCliIfMain(import.meta.main)`.
+
+## How it works
+
+It is its own bundle entry, so `import.meta.main` is `true` exactly when the file is executed; `cli.ts` itself may land in a shared chunk where it would always be `false`.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "app-"));
+writeFileSync(join(root, "App.tsx"), `export function App(props: { title: string }) { return <h1>{props.title}</h1>; }`);
+// What node_modules/.bin/sinwan runs:
+const bin = join(dirname(Bun.resolveSync("sinwan-compiler/package.json", import.meta.dir)), "dist/bin.js");
+const run = Bun.spawnSync({ cmd: ["bun", bin, "analyze", root] });
+console.log(run.exitCode, existsSync(join(root, ".sinwan/reactive-props.json"))); // 0 true
+console.log(Bun.spawnSync({ cmd: ["bun", bin, "oops"] }).exitCode); // 1
+```
+
+## Pitfalls
+
+- Before 1.5.1 the binary was `dist/cli.js`, and it did nothing (exit code 0, no file).
+
+## Related
+
+- llms.cli.txt — `runAnalyzeCli`, `runCliIfMain`

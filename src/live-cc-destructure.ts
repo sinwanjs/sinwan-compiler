@@ -28,6 +28,8 @@ interface FlatProp {
 interface FlatPattern {
   props: FlatProp[];
   rest: string | null;
+  /** Nested entries (`user: { name }`): read once, at the start of the body. */
+  nested: t.Node[];
 }
 
 function collectCcAliases(ast: t.Node): Set<string> {
@@ -51,6 +53,7 @@ function collectCcAliases(ast: t.Node): Set<string> {
 
 function parseFlatObjectPattern(pattern: t.ObjectPattern): FlatPattern | null {
   const props: FlatProp[] = [];
+  const nested: t.Node[] = [];
   let rest: string | null = null;
   for (const prop of pattern.properties ?? []) {
     if (t.isRestElement(prop)) {
@@ -67,6 +70,10 @@ function parseFlatObjectPattern(pattern: t.ObjectPattern): FlatPattern | null {
       defaultValue = value.right;
       value = value.left;
     }
+    if (t.isObjectPattern(value) || t.isArrayPattern(value)) {
+      nested.push(prop);
+      continue;
+    }
     if (!t.isIdentifier(value)) return null;
     const keyName = t.isIdentifier(prop.key) ? prop.key.name : prop.key.value;
     props.push({
@@ -76,7 +83,15 @@ function parseFlatObjectPattern(pattern: t.ObjectPattern): FlatPattern | null {
       defaultValue,
     });
   }
-  return { props, rest };
+  return { props, rest, nested };
+}
+
+/** The key names of nested entries (excluded from a rest element too). */
+function nestedKeyNames(nested: t.Node[]): string[] {
+  return nested.map((prop) => {
+    const key = (prop as { key: t.Node }).key;
+    return t.isIdentifier(key) ? key.name : String((key as { value?: unknown }).value);
+  });
 }
 
 function pickPropsName(used: Set<string>): string {
@@ -291,13 +306,26 @@ function rewriteFunctionDestructure(
           t.callExpression(t.identifier(LIVE_REST_LOCAL), [
             t.identifier(propsName),
             t.arrayExpression(
-              flat.props.map((binding) => t.stringLiteral(binding.keyName)),
+              [...flat.props.map((binding) => binding.keyName), ...nestedKeyNames(flat.nested)].map((name) =>
+                t.stringLiteral(name),
+              ),
             ),
           ]),
         ),
       ]),
     );
     liveNames.add(flat.rest);
+  }
+
+  // Nested entries stay a setup read, as before, but no longer keep the flat
+  // names from being live: `const { user: { name } } = props;`.
+  if (flat.nested.length > 0) {
+    const body = ensureBlockBody(fn);
+    body.body.unshift(
+      t.variableDeclaration("const", [
+        t.variableDeclarator(t.objectPattern(flat.nested), t.identifier(propsName)),
+      ]),
+    );
   }
 
   const spread = rewriteSpreads(fnPath, liveNames, fn);

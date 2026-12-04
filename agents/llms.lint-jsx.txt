@@ -1,0 +1,62 @@
+# sinwan-compiler — lint-jsx
+
+> Source: src/lint-jsx.ts · Import: internal (run by `transformJSX` with `dev`) · Types: dist/lint-jsx.d.ts
+
+## Purpose
+
+The rules SW101–SW106: JSX patterns that compile but do the wrong thing at runtime because of how Sinwan reads props. They run on the source as written, before any other pass, only with `dev: true`.
+
+## API
+
+### `lintJsx(program: Node, report: Reporter): void` — internal
+
+Walks the program and reports:
+
+- **SW101** — a zero-argument arrow or function on a **component** prop (`<Gate content={() => <p/>}>`). Sinwan reads it as a getter, so the component receives the return value, not the function (an `action={async () => save()}` would even run while the prop is read). Skipped: callback names (`isCallbackPropName`), `children`, `ref`, intrinsic elements, built-in control flow.
+- **SW102** — `when` on `Show`, `Match` or `Key` (imported from `sinwan`, `sinwan/control-flow` or `sinwan/react`, aliases too) that builds a new object or array (a literal, `new`, one in a `?:`/`&&` branch): its identity changes on every evaluation, so the content is rebuilt.
+- **SW103** — `value`, `checked` or `open` set to `undefined` (or `void 0`) on a component: the prop is present, so a controlled component ignores input.
+- **SW104** — an `<Index>` item used as a value (`item + 1`, `item.name`, `` `#${item}` ``, `item && …`): `Index` passes a getter.
+- **SW105** — `<For>`, `<Index>`, `<Virtual>` children that are not a render function (a JSX element, text).
+- **SW106** — `<Dynamic component={() => <Row />}>`: read as a getter, so `Dynamic` gets an element.
+
+### `isCallbackPropName(name: string): boolean` — internal
+
+`on` + an uppercase letter (`onClose`, `onSelect`), or a DOM event name (`onclick`): such props stay functions. The same rule as the runtime's live props.
+
+## How it works
+
+Control-flow names are recognized from their imports (aliases included); everything else is syntactic. Reports go through the file's reporter, so `sinwan-ignore` works (llms.diagnostics.txt).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX, type SinwanDiagnostic } from "sinwan-compiler";
+
+const codes: string[] = [];
+const source = `import { Show, Index, For } from "sinwan/control-flow";
+import { signal } from "sinwan/reactivity";
+import { Field } from "./field";
+export function Form() {
+  const user = signal({ id: 1 });
+  const rows = signal([1, 2]);
+  return <form>
+    <Show when={{ id: user.value.id }}><p>x</p></Show>
+    <Field value={undefined} />
+    <Index each={rows.value}>{(row) => <i>{row + 1}</i>}</Index>
+    <For each={rows.value}><b>no function</b></For>
+  </form>;
+}`;
+transformJSX(source, "/app/Form.tsx", { dev: true, onDiagnostic: (d: SinwanDiagnostic) => codes.push(d.code) });
+console.log(codes.sort().join(" ")); // SW102 SW103 SW104 SW105
+```
+
+## Pitfalls
+
+- A real callback with no parameter on a component (`onDone={() => save()}` is fine; `done={() => save()}` is not): name it `on…` or give it a parameter.
+- Use a boolean `when` (`when={user.value !== null}`) unless the children take the value.
+
+## Related
+
+- llms.diagnostics.txt — codes, `sinwan-ignore`
+- sinwan: component/llms.live-props.txt — why zero-argument functions are getters

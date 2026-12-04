@@ -1,0 +1,46 @@
+# sinwan-compiler — exports
+
+> Source: src/exports.ts · Import: `sinwan-compiler` (`collectExportedComponents`, `ExportedComponent`) · Types: dist/exports.d.ts
+
+## Purpose
+
+`collectExportedComponents(code, filename)` lists the components a module exports, with the names the HMR code needs. The plugins' Fast Refresh footer uses it to register each exported component (`$$sinwanReplace`, sinwan: hmr/llms.hmr.txt).
+
+## API
+
+### `collectExportedComponents(code: string, filename: string): ExportedComponent[]` — public
+
+Applies the auto-`cc` rules (llms.auto-cc.txt) without requiring `cc`: exported, uppercase (or an anonymous default export), zero or one parameter, returning JSX; or already `cc(...)`. Type-only exports are skipped.
+
+### `interface ExportedComponent` — public (type)
+
+`{ local: string; key: string }`: `local` is the binding in the module (the name the code can reference), `key` the export name on the module namespace (`"default"` for the default export).
+
+## How it works
+
+Parses the module and runs the same detection as auto-`cc` on a copy.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { collectExportedComponents } from "sinwan-compiler";
+
+const code = `
+export function Header() { return <header />; }
+function Card() { return <div />; }
+export { Card as Panel };
+export const helper = () => 1;
+export type Props = { a: number };
+export default function Page() { return <main />; }`;
+console.log(JSON.stringify(collectExportedComponents(code, "/app/page.tsx")));
+// [{"local":"Header","key":"Header"},{"local":"Card","key":"Panel"},{"local":"Page","key":"default"}]
+```
+
+## Pitfalls
+
+- An anonymous `export default () => <p/>` has no local name to reference; check the result for what it lists.
+
+## Related
+
+- llms.auto-cc.txt — the detection rules

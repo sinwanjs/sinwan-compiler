@@ -29,6 +29,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Agent docs
+        run: bun run check:agents
+
       - name: Build
         run: bun run build
 
@@ -36,7 +39,9 @@ jobs:
         run: |
           test -f dist/index.js
           test -f dist/index.d.ts
-          test -f dist/cli.js
+          test -f dist/bin.js
+          bun dist/bin.js analyze src /tmp/sinwan-ci-reactive-props.json
+          test -f /tmp/sinwan-ci-reactive-props.json
           echo "dist verified"
 
       - name: Upload build artifacts

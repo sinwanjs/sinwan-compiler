@@ -108,9 +108,9 @@ function isRemoteOrInline(spec: string): boolean {
 
 /**
  * Rewrites static `<Img>` sources in `ast`. Returns how many `<Img>` elements
- * were found. Throws {@link BunOnlyImageError} when any is found and
+ * were found. Throws {@link BunOnlyImageError} for a static source when
  * `options.host` is not `"bun"` (the default when `options` is omitted is
- * `"other"`).
+ * `"other"`); runtime sources compile for any host.
  */
 export function rewriteImageElements(ast: File, code: string, filename: string, options?: ImageTransformOptions): number {
   const program = ast.program;
@@ -140,13 +140,6 @@ export function rewriteImageElements(ast: File, code: string, filename: string, 
       if (!t.isJSXOpeningElement(element) || !t.isJSXIdentifier(element.name) || !imgLocals.has(element.name.name)) return;
       found++;
       const where = `${filename}:${location(code, element)}`;
-      if (host !== "bun") {
-        throw new BunOnlyImageError(
-          host === "vite"
-            ? `<Img> found at ${where} while compiling with Vite on Node. Start Vite on Bun: \`bunx --bun vite\` (dev) and \`bunx --bun vite build\`.`
-            : `<Img> found at ${where} while compiling for a non-Bun host.`,
-        );
-      }
 
       const attributes = new Map<string, Node>();
       for (const attribute of element.attributes) {
@@ -170,7 +163,17 @@ export function rewriteImageElements(ast: File, code: string, filename: string, 
         const literal = staticAttribute(srcAttribute);
         if (literal.ok && typeof literal.value === "string") spec = literal.value;
       }
+      // A runtime source (an expression, a remote URL): nothing to build, so
+      // it compiles for any host.
       if (spec === null || isRemoteOrInline(spec)) return;
+      // A static source is optimized by bun-plugin-sinwan at build time.
+      if (host !== "bun") {
+        throw new BunOnlyImageError(
+          host === "vite"
+            ? `<Img src="${spec}"> at ${where} is optimized at build time, which needs Bun's bundler, but this is Vite on Node. Start Vite on Bun: \`bunx --bun vite\` (dev) and \`bunx --bun vite build\`, or use a runtime src.`
+            : `<Img src="${spec}"> at ${where} is optimized at build time, which needs Bun's bundler (bun-plugin-sinwan); use a runtime src (an expression) on other hosts.`,
+        );
+      }
       if (!isOptimizableImage(spec)) {
         throw new ImageTransformError(
           `${where}: <Img> optimizes JPEG, PNG, WebP, AVIF and HEIC sources; "${spec}" is not one. Add \`unoptimized\` to render it as is.`,

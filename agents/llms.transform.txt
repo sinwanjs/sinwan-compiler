@@ -1,0 +1,75 @@
+# sinwan-compiler — transform
+
+> Source: src/transform.ts · Import: `sinwan-compiler` (`transformJSX`, `TransformOptions`, `COMPILER_TEMPLATE_SLOT_PROTOCOL`; `jsxAttrName`, `HoistSkipped`, `reportHoistFailure` are internal) · Types: dist/transform.d.ts
+
+## Purpose
+
+`transformJSX(code, filename, options)` compiles one module of Sinwan JSX. The Bun and Vite plugins (bun-plugin-sinwan, vite-plugin-sinwan) call it for every `.tsx`/`.jsx` file; call it yourself only in tests or custom tooling. It decides what your JSX becomes:
+
+- **Reactive reads are wrapped** in getters so the runtime can update just that text or attribute: `{count.value}` → `() => count.value` (llms.reactive-wrap.txt).
+- **Static native markup is hoisted** into a module-level template (`_$tmpl_0 = { html, slots }`) and instantiated with `_$createTemplate(tmpl, [dynamic values])`; components and other non-hoistable elements stay JSX for the `sinwan/jsx-runtime`.
+- **Exported components are wrapped in `cc(...)`** (llms.auto-cc.txt) and **flat destructured props stay live** (llms.live-cc-destructure.txt).
+- `<Img>` static sources become optimized asset imports (image/llms.transform-pass.txt).
+- With `dev`, **diagnostics** (`SW1xx`) report JSX that compiles but misbehaves (llms.diagnostics.txt).
+
+## API
+
+### `transformJSX(code: string, filename: string, options?: TransformOptions): { code: string; map?: any }` — public
+
+Parses as TSX (oxc), runs, in order: the `SW1xx` lint (`dev` only), the `<Img>` pass, auto-`cc`, the live destructure rewrite, reactive wrapping, then template hoisting; prints with a source map. Throws on a syntax error, `BunOnlyImageError`/`ImageTransformError` for `<Img>` problems.
+
+### `interface TransformOptions` — public (type)
+
+- `hoist?: boolean` (default `true`) — template hoisting.
+- `dev?: boolean` — run the lint rules and report unexpected hoist failures (SW112).
+- `derivedLocals?: boolean` — promote `const x = count.value > 0` in a component body to a live getter (llms.reactive-wrap.txt).
+- `explicitBindings?: boolean` — native text/attributes use `_$bindText`/`_$bindAttr`/… descriptors instead of bare `() =>` getters.
+- `analyze?: string` — path of the analyzer JSON (llms.analyze.txt, llms.cli.txt); `analyzeMetadata?` — the same map in memory (the plugins' `AnalyzerCache`).
+- `resolveImport?: (source, fromFile) => string | null` — resolves imports for metadata and `@sinwan-pure` lookups.
+- `images?: { host: "bun" | "vite" | "other" }` — who bundles `<Img>` static sources.
+- `onDiagnostic?: (d: SinwanDiagnostic) => void` — receives diagnostics; default prints them with `console.warn`.
+
+### `COMPILER_TEMPLATE_SLOT_PROTOCOL` — public
+
+`{ slotPrefix: "s", encodeSlot(i) → "s:i", decodeSlot(data) → index | null }`: the slot marker format shared with the runtime (a drift test in `sinwan` keeps them equal).
+
+### `HoistSkipped`, `reportHoistFailure(err, dev, report, offset)` — internal
+
+`HoistSkipped` is thrown for the hoists the transform skips on purpose (a native spread, a component tag inside a native tree); `reportHoistFailure` reports SW112 in `dev` for any other extraction error and stays silent for `HoistSkipped`.
+
+### `jsxAttrName(attr): string | undefined` — internal
+
+The name of a JSX attribute node (`class`, `aria-label`, `xlink:href`), `undefined` for spreads.
+
+## How it works
+
+Template slots are `child` (`{expr}`, a component child; marked in the HTML by a `<!--s:N-->` comment where it goes between static text), `attr` (a dynamic attribute), `event` (`on*`), `ref`. Static attributes and static `style` objects are written into the template HTML (`className` → `class`, numbers in `style` get `px` unless unitless, llms.style-units.txt); content props (`innerHTML`, `dangerouslySetInnerHTML`) are always slots. Hoisting is skipped, the JSX left as JSX, when the root is a component or a member tag (`<Icons.Star>`), a native element has a spread (`<div {...props}>`), or an element needs a JSX enhancer (`<select defaultValue>`, a function `action`, head tags).
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { transformJSX } from "sinwan-compiler";
+
+const source = `
+import { signal } from "sinwan/reactivity";
+export function Counter() {
+  const count = signal(0);
+  return <button class="btn" onclick={() => count.value++}>Clicked {count.value} times</button>;
+}`;
+const { code } = transformJSX(source, "/app/Counter.tsx");
+console.log(code.match(/html: "(.*?)",/)?.[1]); // <button class=\"btn\">Clicked <!--s:0--> times</button>
+console.log(code.includes("() => count.value")); // true
+console.log(code.includes("export const Counter = cc(function Counter()")); // true
+```
+
+## Pitfalls
+
+- Compile every file that has Sinwan JSX with this transform (through a plugin): without it, `{count.value}` is read once and never updates.
+- The output imports `sinwan/renderer/web` and `sinwan/component` helpers; the app must depend on `sinwan`.
+- `hoist: false` keeps the JSX for the runtime: the same behaviour, slower.
+
+## Related
+
+- llms.txt — the rules the compiler applies to your code
+- llms.reactive-wrap.txt, llms.auto-cc.txt, llms.live-cc-destructure.txt, llms.diagnostics.txt
