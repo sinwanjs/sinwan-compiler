@@ -32,6 +32,8 @@ const files = [
   "router-sources.test.ts",
   "auto-cc-import-alias.test.ts",
   "static-prop-signal-value.test.ts",
+  "prop-helpers.test.ts",
+  "well-known-reads.test.ts",
 ].map((file) => path.join(testsDir, file));
 
 const result = Bun.spawnSync({

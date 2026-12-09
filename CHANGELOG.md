@@ -2,6 +2,25 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.0.0] — Derived Locals by Default
+
+Write a derived value the way you would in React and it stays live: `const small = props.size === "sm"` in a component body now updates `class={small ? "a" : "b"}` without `derivedLocals: true`. `bun-plugin-sinwan` and `vite-plugin-sinwan` 1.x accept `sinwan-compiler` below 2.0.0, so plugin users keep 1.5.x until the plugins widen that range.
+
+### Added
+
+- **Well-known reads on any receiver.** A derived local whose initializer calls a non-mutating string, array or number method the compiler cannot type (`const error = name.value.trim() === "" ? "Required" : ""`, `const total = items.value.reduce((sum, item) => sum + item.price, 0)`, `const visible = phones.filter((p) => p.category === props.cat)` on an import, `price.toFixed(2)`) is no longer read once. Because the method is trusted by its name, the local becomes a cached `computed` instead of a getter: `const total = _$computed(() => …)`, read as `total.value`, with `import { computed as _$computed } from "sinwan/reactivity"` added once. The getter runs once per change of its sources, so a same-named method with side effects runs once per change, not once per read. Callbacks must be inline or `@sinwan-pure`; mutating methods (`push`, `sort`) and other names stay snapshots. Pair with sinwan 2.7.0, where a computed created in a component is disposed with it.
+- **SW110 with derived locals on.** In development, a `const` used in JSX whose initializer reads reactive state but cannot be re-run (`const id = nextId(props.x)`) is reported instead of staying a silent snapshot. Explicit getters, `computed(...)`/`signal(...)` initializers, `use…`/`create…` calls and `/* sinwan-snapshot */` declarations are not reported.
+
+### Changed
+
+- **Breaking: derived locals are on by default.** `transformJSX` and `wrapReactiveExpressions` treat a missing `derivedLocals` as `true`: a component-body `const` whose initializer is a pure read of reactive state becomes a getter, and its uses become calls, so a value that was read once at mount now updates. To keep the 1.x output, pass `derivedLocals: false`, or put `/* sinwan-snapshot */` before a single declaration that must stay a one-time read. With `dev: true`, SW110 is now reported only with `derivedLocals: false`, and SW111 (a promoted local used as a setup `if` test) is reported by default.
+
+### Fixed
+
+- **A local helper that read only props was called once in JSX** unless `derivedLocals` was on: in `const small = () => props.size === "sm"` then `class={small() ? "a" : "b"}`, the class never updated, with no diagnostic. Props join a component's scope after its local helpers are classified, so the helper was taken for a plain function. Helpers are now checked again once props are added, in the JSX transform and in the reactive-props analysis (`buildFullScope`), so `class={() => small() ? …}` updates and a child given `small={small()}` gets a reactive prop. Helpers over props proved static stay one-time reads, like the props themselves.
+- **`derivedLocals: true` turned off the static-prop optimization**: every prop of a component was marked reactive before its call sites were analyzed, so a prop that only received literals (`<Child title="Hello" />`) was still wrapped (`() => props.title`), also when forwarded to a grandchild. Props are now added with the analyzed set only, so they stay one-time reads.
+- **`props.api.flag.value` under a static prop was read once with `derivedLocals: false`**: a component whose props were all proved static got no props binding, so only a `.value` one level down (`props.visible.value`) was recognized. Such a component now gets a binding with no reactive props, and a `.value` read at any depth below a prop stays wrapped. Passing the bare props object of such a component to a child is still not reactive.
+
 ## [1.5.1] — DOM Props in Hoisted Templates; Runtime `<Img>` on Any Host; React Hooks in JSX
 
 Pairs with sinwan 2.6.1, which handles the same props at runtime and on the server.

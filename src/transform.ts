@@ -22,6 +22,7 @@ import {
 
 
 export interface TransformOptions {
+  /** Promote reactive component-body consts to getters (default: true); `false` reads them once. */
   derivedLocals?: boolean;
   /** Enable template hoisting (default: true) */
   hoist?: boolean;

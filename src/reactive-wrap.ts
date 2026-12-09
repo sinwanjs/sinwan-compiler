@@ -1373,9 +1373,43 @@ function trackLocalScopeBindings(
         scope.bindings.set(name, { kind: "getter" });
       } else {
         scope.bindings.set(name, { kind: "function" });
+        recordLocalHelper(scope, name, fn);
       }
     },
   });
+}
+
+const localHelpers = new WeakMap<ReactiveScope, Map<string, t.Function>>();
+
+/** Remembers a local helper classified as a plain function, so it can be checked again once props join its scope. */
+function recordLocalHelper(scope: ReactiveScope, name: string, fn: t.Function): void {
+  let helpers = localHelpers.get(scope);
+  if (!helpers) {
+    helpers = new Map();
+    localHelpers.set(scope, helpers);
+  }
+  helpers.set(name, fn);
+}
+
+/**
+ * Turns the local helpers recorded for `source` into getters in `scope` when their body reads a binding added after
+ * they were classified, such as component props (`const small = () => props.size === "sm"`). Repeats until no helper
+ * changes, so a helper that calls a promoted helper is promoted too.
+ */
+function promoteLocalHelpers(scope: ReactiveScope, source: ReactiveScope = scope): void {
+  const helpers = localHelpers.get(source);
+  if (!helpers) return;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, fn] of helpers) {
+      if (scope.bindings.get(name)?.kind !== "function") continue;
+      if (fn.body && containsReactiveRead(fn.body as t.Expression, scope)) {
+        scope.bindings.set(name, { kind: "getter" });
+        changed = true;
+      }
+    }
+  }
 }
 
 function trackPropBindings(
@@ -1383,7 +1417,7 @@ function trackPropBindings(
   params: t.Node | undefined,
   reactiveProps: Set<string>,
 ): void {
-  if (!params || reactiveProps.size === 0) return;
+  if (!params) return;
   if (t.isIdentifier(params)) {
     scope.bindings.set(
       params.name,
@@ -1815,8 +1849,8 @@ export function isReactiveValue(node: t.Node, scope: ReactiveScope): boolean {
   if (t.isIdentifier(node)) {
     const binding = scope.bindings.get(node.name);
     if (!binding) return false;
+    if (binding.kind === "prop") return !binding.names || binding.names.size > 0;
     return (
-      binding.kind === "prop" ||
       binding.kind === "signal" ||
       binding.kind === "computed" ||
       binding.kind === "mutable"
@@ -2537,6 +2571,7 @@ export function buildFullScope(
   if (!localScope) return null;
   const fullScope: ReactiveScope = { bindings: new Map(localScope.bindings) };
   trackPropBindings(fullScope, fn.params[0], reactiveProps);
+  promoteLocalHelpers(fullScope, localScope);
   return fullScope;
 }
 
@@ -2622,6 +2657,7 @@ interface DerivedLocalOptions {
 interface DerivedLocal {
   declaration: NodePath<t.VariableDeclarator>;
   binding: AstBinding;
+  promotion: DerivedPromotion;
 }
 
 function hasSnapshotPragma(node: t.Node): boolean {
@@ -2719,8 +2755,58 @@ const DATE_READS = new Set([
   "valueOf",
 ]);
 
+/** Array reads with a callback argument that are accepted by name on any receiver. */
+const WELL_KNOWN_CALLBACK_READS = new Set([
+  ...CALLBACK_ARRAY_READS,
+  "findLast",
+  "findLastIndex",
+  "reduceRight",
+  "toSorted",
+]);
+
+/**
+ * Non-mutating string, array and number reads accepted by name on a receiver
+ * the compiler cannot type (`name.value.trim()`, `props.items.filter(…)`,
+ * `phones.filter(…)` on an import). The derived local becomes a cached
+ * `computed`, so a same-named method with side effects runs once per change.
+ */
+const WELL_KNOWN_READS = new Set([
+  ...PURE_ARRAY_READS,
+  ...WELL_KNOWN_CALLBACK_READS,
+  "lastIndexOf",
+  "toReversed",
+  "toSpliced",
+  "with",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "toLocaleLowerCase",
+  "toLocaleUpperCase",
+  "startsWith",
+  "endsWith",
+  "padStart",
+  "padEnd",
+  "substring",
+  "split",
+  "replace",
+  "replaceAll",
+  "charAt",
+  "repeat",
+  "normalize",
+  "localeCompare",
+  "toFixed",
+  "toPrecision",
+  "toLocaleString",
+  "toString",
+]);
+
 /** Reads that do not mutate the receiver. */
-const PURE_METHOD_READS = new Set([...PURE_ARRAY_READS, ...DATE_READS]);
+const PURE_METHOD_READS = new Set([...PURE_ARRAY_READS, ...DATE_READS, ...WELL_KNOWN_READS]);
+
+/** Local name of the `computed` import added for cached derived locals. */
+const COMPUTED_HELPER = "_$computed";
 
 type BuiltinKind = "array" | "date";
 
@@ -2833,6 +2919,8 @@ interface DerivedSafetyContext {
   callbacks: Set<t.Node>;
   /** Local getters being inspected, so recursive getters stay eager. */
   visiting: Set<t.Node>;
+  /** Set when a read was accepted by name only: the local becomes a cached `computed`. */
+  cached: boolean;
 }
 
 interface DerivedSafety {
@@ -2920,8 +3008,43 @@ function isBuiltinReadCall(
   const method = callee.property.name;
   const kind = builtinKindOf(callee.object as t.Node, path.scope);
   if (kind === "date") return DATE_READS.has(method);
-  if (kind !== "array" || !PURE_ARRAY_READS.has(method)) return false;
-  return !CALLBACK_ARRAY_READS.has(method) || acceptCallback(args[0], path, ctx);
+  if (kind === "array" && PURE_ARRAY_READS.has(method)) {
+    return !CALLBACK_ARRAY_READS.has(method) || acceptCallback(args[0], path, ctx);
+  }
+  return isWellKnownRead(path, method, args, ctx);
+}
+
+/**
+ * A call of a `WELL_KNOWN_READS` method on any receiver. Callbacks must be
+ * inline or `@sinwan-pure`; `replace`'s replacement must be a literal, a
+ * template or such a callback. Marks the local as cached.
+ */
+function isWellKnownRead(
+  path: NodePath,
+  method: string,
+  args: t.Node[],
+  ctx: DerivedSafetyContext,
+): boolean {
+  if (!WELL_KNOWN_READS.has(method)) return false;
+  if (
+    WELL_KNOWN_CALLBACK_READS.has(method) &&
+    !(method === "toSorted" && args.length === 0) &&
+    !acceptCallback(args[0], path, ctx)
+  ) {
+    return false;
+  }
+  if (method === "replace" || method === "replaceAll") {
+    const replacement = args[1];
+    if (
+      !t.isLiteral(replacement) &&
+      !t.isTemplateLiteral(replacement) &&
+      !acceptCallback(replacement, path, ctx)
+    ) {
+      return false;
+    }
+  }
+  ctx.cached = true;
+  return true;
 }
 
 /**
@@ -3112,28 +3235,78 @@ function inspectDerivedExpression(
   return { safe, reactive };
 }
 
-function isDerivedInitializer(
+/** How a component-body `const` can be promoted: not at all, as a getter, or as a cached `computed`. */
+type DerivedPromotion = "none" | "getter" | "computed";
+
+function derivedPromotion(
   declaration: NodePath<t.VariableDeclarator>,
   scope: ReactiveScope,
   names: ImportNames,
   derived: Map<AstBinding, DerivedLocal>,
   pureImports: PureImports,
-): boolean {
+): DerivedPromotion {
   const init = singlePath(declaration.get("init"));
   init.assertExpression();
+  const ctx: DerivedSafetyContext = {
+    scope,
+    names,
+    derived,
+    pureImports,
+    callbacks: new Set(),
+    visiting: new Set(),
+    cached: false,
+  };
   const { safe, reactive } = inspectDerivedExpression(
     init,
     declaration.node.start ?? Infinity,
-    {
-      scope,
-      names,
-      derived,
-      pureImports,
-      callbacks: new Set(),
-      visiting: new Set(),
-    },
+    ctx,
   );
-  return safe && reactive;
+  if (!safe || !reactive) return "none";
+  return ctx.cached ? "computed" : "getter";
+}
+
+/**
+ * Whether an unpromoted `const` should get SW110 while derived locals are on:
+ * its initializer reads reactive state outside nested functions, and it is not
+ * an explicit getter, a reactive source (`computed(…)`, `signal(…)`), a hook
+ * (`use…`) or a factory (`create…`), which run once by design.
+ */
+function isSilentSnapshotInitializer(
+  init: t.Expression,
+  scope: ReactiveScope,
+  names: ImportNames,
+): boolean {
+  if (isFunctionLike(init) || isReactiveSourceCall(init, names)) return false;
+  if (t.isCallExpression(init)) {
+    const callee = t.unwrapParens(init.callee as t.Node);
+    const name = t.isIdentifier(callee)
+      ? callee.name
+      : t.isMemberExpression(callee) && t.isIdentifier(callee.property)
+        ? callee.property.name
+        : "";
+    if (/^(use|create)[A-Z]/.test(name)) return false;
+  }
+  return containsReactiveRead(init, scope);
+}
+
+/** Adds `import { computed as _$computed } from "sinwan/reactivity"` once. */
+function ensureComputedImport(ast: t.Node): void {
+  const body = (ast as t.File).program.body;
+  const present = body.some(
+    (statement) =>
+      t.isImportDeclaration(statement) &&
+      statement.source.value === "sinwan/reactivity" &&
+      statement.specifiers.some(
+        (spec) => t.isImportSpecifier(spec) && spec.local.name === COMPUTED_HELPER,
+      ),
+  );
+  if (present) return;
+  body.unshift(
+    t.importDeclaration(
+      [t.importSpecifier(t.identifier(COMPUTED_HELPER), t.identifier("computed"))],
+      t.stringLiteral("sinwan/reactivity"),
+    ),
+  );
 }
 
 function promoteReactiveConstInitializers(
@@ -3151,6 +3324,7 @@ function promoteReactiveConstInitializers(
     options.resolveImport,
   );
   const { functions } = collectComponentFunctions(ast, names.cc);
+  let usesComputed = false;
   // Re-crawl the program scope so bindings injected by autoWrapComponents
   // (e.g. the `cc` import) are visible to the module-kind guard below.
   traverse(ast, {
@@ -3212,34 +3386,32 @@ function promoteReactiveConstInitializers(
           )
             continue;
           const binding = declaration.scope.getBinding(id.name)!;
-          if (
-            !binding.constant ||
-            !binding.referenced ||
-            !binding.referencePaths.every(canRewriteDerivedReference)
-          )
-            continue;
-          if (
-            isDerivedInitializer(
-              declaration,
-              scope,
-              names,
-              derived,
-              pureImports,
-            )
+          if (!binding.constant || !binding.referenced) continue;
+          const promotion = binding.referencePaths.every(canRewriteDerivedReference)
+            ? derivedPromotion(declaration, scope, names, derived, pureImports)
+            : "none";
+          if (promotion !== "none") {
+            derived.set(binding, { declaration, binding, promotion });
+          } else if (
+            options.derivedLocals &&
+            options.dev &&
+            isUsedInJsx(binding) &&
+            isSilentSnapshotInitializer(init, scope, names)
           ) {
-            derived.set(binding, { declaration, binding });
+            report(
+              "SW110",
+              id.start,
+              `derived local "${id.name}" is read once: its initializer is not a read the compiler can re-run.`,
+              "Use computed(() => …) or inline it in JSX; mark a pure helper /** @sinwan-pure */; use /* sinwan-snapshot */ for an intentional snapshot.",
+            );
           }
         }
       }
-      for (const { declaration, binding } of derived.values()) {
+      for (const { declaration, binding, promotion } of derived.values()) {
         const { id, init } = declaration.node;
         if (!t.isIdentifier(id) || !t.isExpression(init)) continue;
         if (!options.derivedLocals) {
-          if (
-            binding.referencePaths.some((ref) =>
-              ref.findParent((p) => p.isJSXExpressionContainer()),
-            )
-          ) {
+          if (isUsedInJsx(binding)) {
             report(
               "SW110",
               id.start,
@@ -3249,12 +3421,16 @@ function promoteReactiveConstInitializers(
           }
           continue;
         }
+        const cached = promotion === "computed";
         const getter = t.arrowFunctionExpression([], init);
         if (t.isTSTypeAnnotation(id.typeAnnotation)) {
           getter.returnType = id.typeAnnotation;
           id.typeAnnotation = null;
         }
-        declaration.node.init = getter;
+        declaration.node.init = cached
+          ? t.callExpression(t.identifier(COMPUTED_HELPER), [getter])
+          : getter;
+        if (cached) usesComputed = true;
         for (const ref of binding.referencePaths) {
           if (isTypePosition(ref)) continue;
           if (
@@ -3273,12 +3449,24 @@ function promoteReactiveConstInitializers(
           if (ref.parentPath?.isObjectProperty({ shorthand: true })) {
             ref.parentPath.node.shorthand = false;
           }
-          ref.replaceWith(t.callExpression(t.identifier(id.name), []));
+          ref.replaceWith(
+            cached
+              ? t.memberExpression(t.identifier(id.name), t.identifier("value"))
+              : t.callExpression(t.identifier(id.name), []),
+          );
         }
       }
       fnPath.scope.crawl();
     },
   });
+  if (usesComputed) ensureComputedImport(ast);
+}
+
+/** Whether any reference to `binding` sits inside a JSX expression. */
+function isUsedInJsx(binding: AstBinding): boolean {
+  return binding.referencePaths.some((ref) =>
+    ref.findParent((p) => p.isJSXExpressionContainer()),
+  );
 }
 
 const readerParamCache = new Map<string, FileScan<Map<string, number[]>>>();
@@ -3491,7 +3679,7 @@ function wrapLiveReadArguments(
 
 export function wrapReactiveExpressions(
   ast: t.Node,
-  options: {
+  input: {
     derivedLocals?: boolean;
     dev?: boolean;
     explicitBindings?: boolean;
@@ -3502,6 +3690,7 @@ export function wrapReactiveExpressions(
     report?: Reporter;
   } = {},
 ): void {
+  const options = { ...input, derivedLocals: input.derivedLocals ?? true };
   promoteReactiveConstInitializers(ast, options);
   wrapLiveReadArguments(ast, options);
 
@@ -3677,13 +3866,6 @@ export function wrapReactiveExpressions(
     Function(p: any) {
       // Compute local scope bindings for this function
       const scope: ReactiveScope = { bindings: new Map() };
-      if (options.derivedLocals && componentFunctions.has(p.node)) {
-        trackPropBindings(
-          scope,
-          p.node.params[0],
-          getAllPropNames(p.node.params[0]),
-        );
-      }
       trackLocalScopeBindings(
         p,
         names,
@@ -3818,6 +4000,7 @@ export function wrapReactiveExpressions(
           const allProps = getAllPropNames(path.node.params[0]);
           trackPropBindings(scope, path.node.params[0], allProps);
         }
+        promoteLocalHelpers(scope);
       }
 
       // Wrap reactive JSX expressions inside this function

@@ -358,7 +358,7 @@ export const App = cc((props: { x?: number }) => {
     expectFragment(code, "const stamped = () => props.x ?? now()");
   });
 
-  it("promotes array reads only on known arrays with safe callbacks", () => {
+  it("promotes reads on known arrays as getters and well-known reads on other receivers as cached computeds", () => {
     const code = transformJSX(
       `import { cc } from "sinwan/component";
 /** @sinwan-pure */
@@ -394,18 +394,18 @@ export const App = cc((props: { items: number[]; query: Query; n: number }) => {
     ).code;
     expectFragment(code, "const viaPure = () => [props.n].map(double)");
     expectFragment(code, "const viaTrack = [props.n].map(track)");
-    expectFragment(code, "const fromProps = props.items.map(");
-    expectFragment(code, "const filtered = props.query.filter(");
+    expectFragment(code, "const fromProps = _$computed(() => props.items.map(");
+    expectFragment(code, "const filtered = _$computed(() => props.query.filter(");
     expectFragment(code, "const chained = () => typed().filter(");
     expectFragment(code, "const viaReadonly = () => readonly().map(");
-    expectFragment(code, "const viaQualified = qualified().map(");
+    expectFragment(code, "const viaQualified = _$computed(() => qualified().map(");
     expectFragment(code, "const viaHelper = () => range(props.n).map(");
     expectFragment(code, "const missing = [props.n].map()");
     expectFragment(code, "const fromTracked = Array.from([props.n], track)");
     expectFragment(code, 'const joined = () => [props.n].join(",")');
     expectFragment(code, "const notDate = [props.n].getTime()");
-    expectFragment(code, "const fromGlobal = globalList.map(");
-    expectFragment(code, "const fromAt = [[props.n]].at(0).map(");
+    expectFragment(code, "const fromGlobal = _$computed(() => globalList.map(");
+    expectFragment(code, "const fromAt = _$computed(() => [[props.n]].at(0).map(");
     expectFragment(code, "const fromUnknown = makeList(props.n).map(");
   });
 
@@ -1725,10 +1725,13 @@ export const App = cc(() => {
     }
   });
 
-  it("is opt-in and idempotent with and without template hoisting", () => {
+  it("is on by default, can be turned off, and is idempotent with and without template hoisting", () => {
     const input = `import { cc } from "sinwan/component";
       export const App = cc(() => { const open = source.value > 0; return <div title={open}>{open}</div>; });`;
     expect(transformJSX(input, "derived.tsx", { hoist: false }).code).toContain(
+      "const open = () => source.value > 0;",
+    );
+    expect(transformJSX(input, "derived.tsx", { hoist: false, derivedLocals: false }).code).toContain(
       "const open = source.value > 0;",
     );
     for (const hoist of [false, true]) {
@@ -1780,9 +1783,9 @@ export const App = cc(() => {
         return <div>{open}</div>;
       });`;
     try {
-      transformJSX(input, "warn.tsx", { hoist: false });
+      transformJSX(input, "warn.tsx", { hoist: false, derivedLocals: false });
       expect(warn).not.toHaveBeenCalled();
-      transformJSX(input, "warn.tsx", { hoist: false, dev: true });
+      transformJSX(input, "warn.tsx", { hoist: false, dev: true, derivedLocals: false });
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0]?.[0])).toContain(
         'derived local "open" snapshots',
@@ -4596,8 +4599,11 @@ describe("additional reactive wrap paths", () => {
         return <Child {...props} />;
       });
     `;
-    const result = transformJSX(code, "test.tsx");
+    const result = transformJSX(code, "test.tsx", { derivedLocals: false });
     expectFragment(result.code, "{...props}");
+    const promoted = transformJSX(code, "test.tsx").code;
+    expectFragment(promoted, "{...props()}");
+    expectFragment(promoted, "() => _$unwrap(props).title");
   });
 
   it("wraps non-null asserted destructured mutable values", () => {

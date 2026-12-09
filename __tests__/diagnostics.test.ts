@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { transformJSX, wrapReactiveExpressions } from "../src/index";
-import { parse } from "../src/ast";
+import { generate, parse } from "../src/ast";
 import {
   createReporter,
   formatDiagnostic,
@@ -177,10 +177,13 @@ export const App = cc(() => {
   if (open) consume(value);
   return <div>{open}</div>;
 });`;
-    expect(diagnose(input)).toMatchObject([
+    expect(diagnose(input, { dev: true, derivedLocals: false })).toMatchObject([
       { code: "SW110", line: 4, column: 9 },
     ]);
     expect(diagnose(input, { dev: true, derivedLocals: true })).toMatchObject([
+      { code: "SW111", line: 5, column: 7 },
+    ]);
+    expect(diagnose(input)).toMatchObject([
       { code: "SW111", line: 5, column: 7 },
     ]);
   });
@@ -207,6 +210,16 @@ const Box = () => <div style="color:\${c}" />;`),
     }
   });
 
+  it("promotes derived locals by default when the wrap pass runs alone", () => {
+    const ast = parse(`import { cc } from "sinwan/component";
+export const App = cc(() => {
+  const open = source.value > 0;
+  return <div>{open}</div>;
+});`, { sourceFilename: "alone.tsx" });
+    wrapReactiveExpressions(ast);
+    expect(generate(ast).code).toContain("const open = () => source.value > 0;");
+  });
+
   it("falls back to console.warn when the wrap pass runs alone", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -215,7 +228,7 @@ export const App = cc(() => {
   const open = source.value > 0;
   return <div>{open}</div>;
 });`, { sourceFilename: "alone.tsx" });
-      wrapReactiveExpressions(ast, { dev: true });
+      wrapReactiveExpressions(ast, { dev: true, derivedLocals: false });
       expect(String(warn.mock.calls[0]?.[0])).toContain("<module>:1:");
       expect(String(warn.mock.calls[0]?.[0])).toContain("SW110");
     } finally {

@@ -22,7 +22,7 @@ Parses as TSX (oxc), runs, in order: the `SW1xx` lint (`dev` only), the `<Img>` 
 
 - `hoist?: boolean` (default `true`) — template hoisting.
 - `dev?: boolean` — run the lint rules and report unexpected hoist failures (SW112).
-- `derivedLocals?: boolean` — promote `const x = count.value > 0` in a component body to a live getter (llms.reactive-wrap.txt).
+- `derivedLocals?: boolean` — default `true`: promote `const x = count.value > 0` in a component body to a live getter (llms.reactive-wrap.txt); `false` reads it once.
 - `explicitBindings?: boolean` — native text/attributes use `_$bindText`/`_$bindAttr`/… descriptors instead of bare `() =>` getters.
 - `analyze?: string` — path of the analyzer JSON (llms.analyze.txt, llms.cli.txt); `analyzeMetadata?` — the same map in memory (the plugins' `AnalyzerCache`).
 - `resolveImport?: (source, fromFile) => string | null` — resolves imports for metadata and `@sinwan-pure` lookups.

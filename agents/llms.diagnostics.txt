@@ -20,8 +20,8 @@ The channel for compiler warnings (`SW1xx`): JSX that compiles but misbehaves at
 | SW104 | an `Index` item used as a value (`item + 1`, `item.name`) | llms.lint-jsx.txt |
 | SW105 | `For`/`Index`/`Virtual` children that are not a render function | llms.lint-jsx.txt |
 | SW106 | an inline zero-argument `Dynamic` component | llms.lint-jsx.txt |
-| SW110 | a `const` in a component body snapshots a reactive read used in JSX (`derivedLocals` off) | llms.reactive-wrap.txt |
-| SW111 | a promoted derived local used as a setup `if` test (`derivedLocals` on) | llms.reactive-wrap.txt |
+| SW110 | a `const` in a component body snapshots a reactive read used in JSX (`derivedLocals: false`, or derived locals on and an initializer the compiler cannot re-run) | llms.reactive-wrap.txt |
+| SW111 | a promoted derived local used as a setup `if` test (derived locals on, the default) | llms.reactive-wrap.txt |
 | SW112 | template hoisting failed unexpectedly (not for the intentional skips: spreads, component tags inside native trees) | llms.transform.txt |
 | SW113 | `${…}` inside a quoted `style` string (any mode) | llms.transform.txt |
 

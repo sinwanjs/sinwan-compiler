@@ -40,6 +40,13 @@ const SOURCE = `
 `;
 
 describe("static props that hold a signal", () => {
+  it("keeps `props.x.value` reactive with derived locals off", () => {
+    const code = transformJSX(SOURCE, "Select.tsx", { ...OPTIONS, derivedLocals: false }).code;
+    expect(code).toMatch(/\(\) => (_\$unwrap\(props\)|props)\.visible\.value/);
+    expect(code).toMatch(/\(\) => (_\$unwrap\(props\)|props)\.api\.flag\.value/);
+    expect(code).not.toMatch(/\(\) => (_\$unwrap\(props\)|props)\.slot/);
+  });
+
   it("keeps `props.x.value` reactive while plain static props stay plain", () => {
     const code = compile(SOURCE);
     expect(code).toMatch(/\(\) => _\$unwrap\(props\)\.visible\.value \? "visible" : "hidden"|\(\) => props\.visible\.value \? "visible" : "hidden"/);
