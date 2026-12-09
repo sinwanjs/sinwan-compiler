@@ -45,7 +45,7 @@ Also reactive: `.value` reads of any identifier (signals from another module, `i
 
 ### Types — public
 
-`Binding` = `MutableBinding` (`{ kind: "mutable", root, path }`) | `SignalBinding` | `ComputedBinding` | `GetterBinding` | `FunctionBinding` (a local helper, not reactive by itself) | `SignalObjectBinding` (a `useFetch` result) | `PropBinding` (`{ kind: "prop", names? }`: with `names`, only `props.<name>` reads of those props are reactive) | `ReactiveObjectBinding` | `ReactiveFunctionBinding` | `StoreApiBinding` (`{ kind: "storeApi" }`: a `createStore` handle, `api.store.<x>` reads are reactive); `ReactiveScope`; `CallSite`; `ComponentExpressionInfo` (`{ isComponent, componentName, attributeName }`).
+`Binding` = `MutableBinding` (`{ kind: "mutable", root, path }`) | `SignalBinding` | `ComputedBinding` | `GetterBinding` | `FunctionBinding` (a local helper, not reactive by itself) | `SignalObjectBinding` (a `useFetch` result) | `PropBinding` (`{ kind: "prop", names? }`: with `names`, only `props.<name>` reads of those props are reactive, plus `.value` reads and zero-argument calls under any prop) | `ReactiveObjectBinding` | `ReactiveFunctionBinding` | `StoreApiBinding` (`{ kind: "storeApi" }`: a `createStore` handle, `api.store.<x>` reads are reactive); `ReactiveScope`; `CallSite`; `ComponentExpressionInfo` (`{ isComponent, componentName, attributeName }`).
 
 ### Internal
 
@@ -79,7 +79,8 @@ console.log(slots);
 
 ## Pitfalls
 
-- A prop proved static (the local call graph or the metadata never sees a reactive value for it) is read once, but a `.value` read under it stays wrapped: `visible={visibleSignal}` → `props.visible.value` updates.
+- A prop proved static (the local call graph or the metadata never sees a reactive value for it) is read once, but a `.value` read under it stays wrapped: `visible={visibleSignal}` → `props.visible.value` updates. So does a zero-argument call under it (`props.box.size()`, `props.getLabel()`): the prop's object never changes, but its methods may read signals, so the call is wrapped as it would be without the analysis (an event handler like `onclick={props.box.make()}` becomes the per-event call). Calls with arguments (`props.box.at(2)`) stay one-time reads.
+- Before 2.0.1, a zero-argument call under a prop proved static was read once (`width={props.node.rect().width}` stayed at its first value) when every call site in the file passed a plain value.
 - **A file with no reactive import gets no wrapping**: a component that only reads a store passed in props or an imported object is compiled as static. The props of a `cc` component count (`cc` is a source).
 - **Store list items are reactive only when the list is a store**: `<For each={state.todos}>{(t) => <li>{t.title}</li>}</For>` wraps `t.title`; a list that comes through props (`each={props.items}`) or a signal keeps item reads plain (the items of a signal list are replaced, not changed). For a store list passed through props, render a `cc` row component (`<Row todo={t} />` reading `props.todo.title`). A destructured item parameter (`({ title }) => …`) is a copy. Plain (non-`cc`) row functions do not get live props.
 - Before 1.5.1, store list items were never reactive (`t.title` was read once), and `persistStore` results and `api.store.x` were not recognized.

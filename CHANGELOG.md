@@ -2,6 +2,12 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.0.1] — Method Calls on Static Props
+
+### Fixed
+
+- **A zero-argument call under a prop proved static was read once.** When every call site in a file passes a plain value for a prop (`<NodeWrapper internal={internal} />`), the same-file analysis marks it static, and expressions under it were compiled as one-time reads, even calls of methods that read signals: `width={props.internal.rect().width}` kept its first value. Such calls (`props.box.size()`, `props.getLabel()`) are now wrapped as they would be without the analysis, matching how a zero-argument call on a hook result (`api.count()`) is treated; an event handler written as such a call (`onclick={props.box.make()}`) becomes the per-event call, as it already was without the analysis. Plain reads (`props.slot`) and calls with arguments (`props.box.at(2)`) of a static prop stay one-time reads.
+
 ## [2.0.0] — Derived Locals by Default
 
 Write a derived value the way you would in React and it stays live: `const small = props.size === "sm"` in a component body now updates `class={small ? "a" : "b"}` without `derivedLocals: true`. `bun-plugin-sinwan` and `vite-plugin-sinwan` 1.x accept `sinwan-compiler` below 2.0.0, so plugin users keep 1.5.x until the plugins widen that range.

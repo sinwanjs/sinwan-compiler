@@ -1,6 +1,6 @@
 {
   "name": "sinwan-compiler",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Shared compiler core for Sinwan plugins",
   "type": "module",
   "main": "./dist/index.js",

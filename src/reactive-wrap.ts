@@ -1818,6 +1818,7 @@ function isGetterCall(
     if ((call as { arguments: unknown[] }).arguments.length !== 0) return false;
     if (!rootPath) return false;
     const binding = scope.bindings.get(rootPath.root);
+    if (binding?.kind === "prop" && binding.names) return true;
     if (
       binding?.kind === "mutable" ||
       binding?.kind === "function" ||

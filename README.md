@@ -42,7 +42,7 @@ bun add -d sinwan-compiler
 
 App templates already depend on the Bun or Vite plugin. You only need this package if you call the compiler yourself.
 
-The plugins depend on `sinwan-compiler` `>=1.0.0 <2.0.0`. A new 1.x compiler is picked up with `bun update sinwan-compiler`. Publish a new plugin when its own API changes, or when the compiler reaches 2.0.
+The plugins 2.x depend on `sinwan-compiler` `>=2.0.0 <3.0.0` (plugins 1.x on compiler 1.x). A new 2.x compiler is picked up with `bun update sinwan-compiler`. Publish a new plugin when its own API changes, or when the compiler reaches 3.0.
 
 ## Production analysis
 
