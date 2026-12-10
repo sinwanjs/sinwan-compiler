@@ -2576,12 +2576,34 @@ export function buildFullScope(
   return fullScope;
 }
 
+/**
+ * Which props of each component can receive reactive values, from the JSX
+ * call sites in `callGraph`. A component no call site in the graph renders
+ * (used through a map, `<Dynamic>`, a registry, or only from other files)
+ * may get reactive values from callers this graph cannot see, so it starts
+ * with all its props reactive, as the transform treats its own props; so do
+ * the components in `entries` (exports whose callers are elsewhere), with
+ * the props given there. Without this, such a component passed every prop
+ * on to its children as static.
+ */
 export function propagateReactiveProps(
   localScopes: Map<t.Function, ReactiveScope>,
   callGraph: Map<t.Function, CallSite[]>,
   componentFunctions: Set<t.Function>,
+  entries: Map<t.Function, Set<string>> = new Map(),
 ): Map<t.Function, Set<string>> {
   const reactiveProps = new Map<t.Function, Set<string>>();
+
+  const rendered = new Set<t.Function>();
+  for (const sites of callGraph.values()) {
+    for (const site of sites) rendered.add(site.callee);
+  }
+  for (const fn of componentFunctions) {
+    if (!rendered.has(fn)) reactiveProps.set(fn, getAllPropNames(fn.params[0]));
+  }
+  for (const [fn, props] of entries) {
+    reactiveProps.set(fn, new Set([...(reactiveProps.get(fn) ?? []), ...props]));
+  }
 
   // Initial pass: mark props reactive when passed from a local reactive source.
   for (const [callerFn, sites] of callGraph) {
@@ -3380,12 +3402,30 @@ function promoteReactiveConstInitializers(
         })()) {
           const { id, init } = declaration.node;
           if (
-            !t.isIdentifier(id) ||
+            !id ||
             !init ||
             hasSnapshotPragma(declaration.node) ||
             hasSnapshotPragma(init)
           )
             continue;
+          if (!t.isIdentifier(id)) {
+            if (!options.derivedLocals || !options.dev) continue;
+            const bound: string[] = [];
+            collectPatternNames(id, bound);
+            const used = bound.filter((name) => {
+              const local = declaration.scope.getBinding(name);
+              return local !== undefined && isUsedInJsx(local);
+            });
+            if (used.length > 0 && isSilentSnapshotInitializer(init, scope, names)) {
+              report(
+                "SW110",
+                id.start,
+                `destructured local${used.length > 1 ? "s" : ""} ${used.map((name) => `"${name}"`).join(", ")} ${used.length > 1 ? "are" : "is"} read once: derived locals do not cover destructuring.`,
+                "Keep the whole value live, as computed(() => …) or a getter, and read its parts in JSX; use /* sinwan-snapshot */ for an intentional snapshot.",
+              );
+            }
+            continue;
+          }
           const binding = declaration.scope.getBinding(id.name)!;
           if (!binding.constant || !binding.referenced) continue;
           const promotion = binding.referencePaths.every(canRewriteDerivedReference)
@@ -3957,11 +3997,26 @@ export function wrapReactiveExpressions(
   const hasAnyImport = Object.values(names).some((s) => s.size > 0);
   if (!hasAnyImport) return;
 
+  /** Props of an exported component that may be reactive: the analysis metadata's list, or all of them (callers in other files are unknown). */
+  const exportedProps = (fn: t.Function): Set<string> => {
+    const exportName = exportNameByFn.get(fn);
+    const listed =
+      metadata && absoluteFilename && exportName
+        ? metadata.get(absoluteFilename)?.get(exportName)
+        : undefined;
+    return listed ?? getAllPropNames(fn.params[0]);
+  };
+  const entries = new Map<t.Function, Set<string>>();
+  for (const fn of componentFunctions) {
+    if (exported.has(fn)) entries.set(fn, exportedProps(fn));
+  }
+
   // ─── Fixed-point: propagate reactive props (not a traverse) ───
   const reactiveProps = propagateReactiveProps(
     localScopes,
     callGraph,
     componentFunctions,
+    entries,
   );
 
   // ─── Pass 2: Transform (single traverse) ─────────────────
@@ -3977,29 +4032,9 @@ export function wrapReactiveExpressions(
       if (isComponent) {
         const isExported = exported.has(path.node);
         if (isExported) {
-          let props: Set<string> | null = null;
-          if (metadata && absoluteFilename) {
-            const fileProps = metadata.get(absoluteFilename);
-            const exportName = exportNameByFn.get(path.node);
-            if (fileProps && exportName) {
-              props = fileProps.get(exportName) ?? null;
-            }
-          }
-          if (props) {
-            trackPropBindings(scope, path.node.params[0], props);
-          } else {
-            // No metadata or component not listed: fall back to conservative.
-            const allProps = getAllPropNames(path.node.params[0]);
-            trackPropBindings(scope, path.node.params[0], allProps);
-          }
-        } else if (reactiveProps.has(path.node)) {
-          const props = reactiveProps.get(path.node)!;
-          trackPropBindings(scope, path.node.params[0], props);
+          trackPropBindings(scope, path.node.params[0], exportedProps(path.node));
         } else {
-          // No call sites in this module: treat all props as reactive to stay
-          // safe for parents in other modules.
-          const allProps = getAllPropNames(path.node.params[0]);
-          trackPropBindings(scope, path.node.params[0], allProps);
+          trackPropBindings(scope, path.node.params[0], reactiveProps.get(path.node) ?? getAllPropNames(path.node.params[0]));
         }
         promoteLocalHelpers(scope);
       }

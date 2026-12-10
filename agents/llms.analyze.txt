@@ -69,6 +69,9 @@ console.log([...cache.reactiveProps.get(join(root, "Child.tsx"))!.get("Child")!]
 
 ## Pitfalls
 
+- Build a library with `cache: false` in the plugin: its exported components are rendered by apps the analysis never sees, so narrowing them from the library's own callers (or tests) makes those props one-time reads for every app.
+- Props are narrowed only for components in files the analysis knows every caller of: files under `root` or a declared workspace package (not in `node_modules`). `AnalyzerCache` scans those once before its first recompute; a component in a file reached outside them (a sibling package not declared as a workspace, `../src` from a playground) keeps every prop reactive. Before 2.0.2 the cache narrowed from the callers loaded so far, so a caller loaded later that passed a reactive value was ignored.
+
 - Pass the same `tsconfig`/workspaces settings as the app, or imported components are not found and keep the conservative "every prop reactive" rule.
 - Production: run it in CI (llms.cli.txt) and pass the JSON to the plugin. A stale JSON that misses a reactive prop makes that prop static: regenerate it with each build.
 - Before 1.5.1 the metadata did not change a component's output (every prop read was wrapped), and `files` modules could not import each other.

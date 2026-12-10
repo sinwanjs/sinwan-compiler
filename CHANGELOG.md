@@ -2,6 +2,14 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.0.2] — Props of Components Rendered Through Maps
+
+### Fixed
+
+- **A component no JSX in the file (or the analyzed project) renders passed every prop on to its children as static.** A component used through a map (`nodeTypes={{ card: Card }}`), `<Dynamic>`, a registry, or exported for other files has callers the analysis cannot see, and the transform already treats its own props as reactive; but the prop propagation started it with no reactive props, so `<Resizer visible={props.selected} />` inside it compiled `<Show when={props.visible !== false}>` in `Resizer` as a one-time read, and the child never updated. Such components now start the propagation with all their props reactive (an export with analysis metadata: its listed props), in single-file compiles and in the project analysis (`AnalyzerCache`, used by `bun-plugin-sinwan` and `vite-plugin-sinwan`). Props every caller passes as plain values (`visible={false}`) stay static.
+- **The cross-file analysis narrowed props from the callers it had seen so far.** `AnalyzerCache` (the plugins' default `cache: true`) learns files as the bundler loads them, and a component's file was compiled with the callers known at that moment: in sinflow's playground `app.tsx` passed `<BaseEdge path="…" />` before `builtin-edges.tsx` (which passes a reactive path) was loaded, so `BaseEdge` compiled `d={props.path}` as a one-time read and every edge stayed where it was drawn while its nodes moved. `analyzeProject` had the same gap for files it reached outside its root. A component's props are now narrowed only when every file that could render it is known: the cache scans its root and the declared workspaces once before the first recompute, and components in files outside them (and in `node_modules`) keep all their props reactive. Startup reads the project's sources once. **Libraries**: the analysis sees only the library's own callers, not the apps that will render its exported components, so build a library with the plugin's `cache: false` (each file compiled on its own, every prop of an exported component reactive).
+- **SW110 did not report destructuring.** `const [path, labelX] = getBezierPath(props)` used in JSX is read once (derived locals cover only `const name = …`) but was silent, while `const whole = getBezierPath(props)` was reported. It now reports the destructured locals used in JSX: `destructured locals "path", "labelX" are read once`.
+
 ## [2.0.1] — Method Calls on Static Props
 
 ### Fixed

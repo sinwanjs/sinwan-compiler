@@ -35,6 +35,9 @@ const files = [
   "static-prop-method-calls.test.ts",
   "prop-helpers.test.ts",
   "well-known-reads.test.ts",
+  "uncalled-component-props.test.ts",
+  "partial-graph-props.test.ts",
+  "destructured-snapshot.test.ts",
 ].map((file) => path.join(testsDir, file));
 
 const result = Bun.spawnSync({

@@ -979,15 +979,18 @@ export function analyzeProject(options: {
     : diskResolve;
 
   const modules = new Map<string, ModuleAnalysis>();
+  const dirs = [options.root, ...(options.workspaces ? loadWorkspacePackages(options.workspaces, options.root) : [])];
   if (providedFiles) {
     for (const [filePath, code] of Object.entries(providedFiles)) {
       modules.set(filePath, analyzeModule(code, filePath, resolve));
     }
   } else {
-    const files = findFiles(options.root, extensions);
-    for (const file of files) {
-      const code = fs.readFileSync(file, "utf-8");
-      modules.set(file, analyzeModule(code, file, resolve));
+    for (const dir of dirs) {
+      for (const file of findFiles(dir, extensions)) {
+        if (modules.has(file)) continue;
+        const code = fs.readFileSync(file, "utf-8");
+        modules.set(file, analyzeModule(code, file, resolve));
+      }
     }
   }
 
@@ -1031,18 +1034,37 @@ export function analyzeProject(options: {
     globalLocalScopes,
     globalCallGraph,
     globalComponentFunctions,
+    (filePath) => dirs.some((dir) => isScannedPath(dir, filePath)),
     ensureAnalyzed,
   );
 
   return { modules, reactiveProps };
 }
 
+/**
+ * Whether `file` is inside `dir` and not under a `node_modules` folder. The
+ * analyses scan such files, so they know every call site in them.
+ */
+function isScannedPath(dir: string, file: string): boolean {
+  const relative = path.relative(dir, file);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) return false;
+  return !relative.split(path.sep).includes("node_modules");
+}
+
+/**
+ * The reactive props of every exported component in `modules`. A component
+ * may lose props (read once) only when every file that could render it was
+ * analyzed: components in files `isComplete` rejects (reached outside the
+ * scanned root and workspaces) start the propagation with all their props
+ * reactive and keep them all.
+ */
 function buildProjectReactiveProps(
   modules: Map<string, ModuleAnalysis>,
   resolve: (source: string, fromFile: string) => string | null,
   globalLocalScopes: Map<t.Function, ReactiveScope>,
   globalCallGraph: Map<t.Function, CallSite[]>,
   globalComponentFunctions: Set<t.Function>,
+  isComplete: (filePath: string) => boolean,
   ensureAnalyzed?: (filePath: string) => ModuleAnalysis | undefined,
 ): Map<string, Map<string, Set<string>>> {
   // Map imported call sites to target component functions and add them to the
@@ -1090,11 +1112,20 @@ function buildProjectReactiveProps(
     for (const site of sites) called.add(site.callee);
   }
 
+  const openFunctions = new Set<t.Function>();
+  for (const mod of modules.values()) {
+    if (isComplete(mod.filePath)) continue;
+    for (const fn of mod.componentFunctions) openFunctions.add(fn);
+  }
+  const entries = new Map<t.Function, Set<string>>();
+  for (const fn of openFunctions) entries.set(fn, getAllPropNames(fn.params[0]));
+
   // Run the existing fixed-point propagation over the global graph.
   const globalReactiveProps = propagateReactiveProps(
     globalLocalScopes,
     globalCallGraph,
     globalComponentFunctions,
+    entries,
   );
 
   // Extract reactive props for exported components only. A component with no
@@ -1103,7 +1134,7 @@ function buildProjectReactiveProps(
   // every prop as static, so fall back to all its props, like the transform
   // does without metadata.
   const exportedProps = (fn: t.Function): Set<string> => {
-    if (!called.has(fn)) return getAllPropNames(fn.params[0]);
+    if (!called.has(fn) || openFunctions.has(fn)) return getAllPropNames(fn.params[0]);
     const props = globalReactiveProps.get(fn);
     return props ? new Set(props) : new Set();
   };
@@ -1134,6 +1165,9 @@ export class AnalyzerCache {
   reactiveProps: Map<string, Map<string, Set<string>>> = new Map();
   // filePath -> set of files that import it (for targeted recompute).
   private importers: Map<string, Set<string>> = new Map();
+  /** The root and the workspace packages: scanned once, so every caller in them is known before props are narrowed. */
+  private scanDirs: string[];
+  private scanned = false;
 
   constructor(options: {
     root: string;
@@ -1150,6 +1184,7 @@ export class AnalyzerCache {
     this.bunfigPath = options.bunfigPath;
     this.workspaces = options.workspaces;
     this.cachePath = options.cachePath;
+    this.scanDirs = [this.root, ...(this.workspaces ? loadWorkspacePackages(this.workspaces, this.root) : [])];
     const bunfigPath = options.bunfigPath;
     const diskResolver =
       options.resolve ??
@@ -1322,7 +1357,21 @@ export class AnalyzerCache {
     return affected;
   }
 
+  /** Analyzes every source file of the root and workspaces once, so their call sites are in the graph before the first recompute. */
+  private scan(): void {
+    if (this.scanned) return;
+    this.scanned = true;
+    for (const dir of this.scanDirs) {
+      for (const file of findFiles(dir, this.extensions)) {
+        if (this.modules.has(file)) continue;
+        const mod = this.ensureAnalyzed(file);
+        if (mod) this.addImporters(mod);
+      }
+    }
+  }
+
   private recomputeFor(filePaths: Iterable<string>): void {
+    this.scan();
     const affected = this.collectAffected(filePaths);
 
     const subgraphModules = new Map<string, ModuleAnalysis>();
@@ -1354,6 +1403,7 @@ export class AnalyzerCache {
       globalLocalScopes,
       globalCallGraph,
       globalComponentFunctions,
+      (filePath) => this.scanDirs.some((dir) => isScannedPath(dir, filePath)),
     );
 
     for (const filePath of affected) {
