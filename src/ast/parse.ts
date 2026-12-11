@@ -32,8 +32,78 @@ interface OxcComment {
   end: number;
 }
 
+/** A node of the comment sweep: its position in start order and its span. */
+interface Candidate {
+  node: Node;
+  index: number;
+  span: number;
+}
+
+/** Whether `a` wins over `b` as a comment's container: the smaller span, then the earlier node in start order. */
+function beats(a: Candidate, b: Candidate): boolean {
+  return a.span < b.span || (a.span === b.span && a.index < b.index);
+}
+
+/** A binary min-heap of candidate containers, smallest span (then earliest node) on top. */
+class CandidateHeap {
+  private items: Candidate[] = [];
+
+  push(item: Candidate): void {
+    const items = this.items;
+    items.push(item);
+    let i = items.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (!beats(items[i]!, items[parent]!)) break;
+      [items[i], items[parent]] = [items[parent]!, items[i]!];
+      i = parent;
+    }
+  }
+
+  peek(): Candidate | undefined {
+    return this.items[0];
+  }
+
+  pop(): void {
+    const items = this.items;
+    const last = items.pop();
+    if (last === undefined || items.length === 0) return;
+    items[0] = last;
+    let i = 0;
+    for (;;) {
+      const left = 2 * i + 1;
+      const right = left + 1;
+      let best = i;
+      if (left < items.length && beats(items[left]!, items[best]!)) best = left;
+      if (right < items.length && beats(items[right]!, items[best]!)) best = right;
+      if (best === i) break;
+      [items[i], items[best]] = [items[best]!, items[i]!];
+      i = best;
+    }
+  }
+}
+
+/** The index of the first node in `nodes` (sorted by start) that starts at or after `offset`. */
+function firstStartingAt(nodes: Node[], offset: number): number {
+  let low = 0;
+  let high = nodes.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if ((nodes[mid]!.start ?? 0) < offset) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 /**
  * Attach oxc comments as leadingComments / trailingComments on the nearest nodes.
+ *
+ * A comment's container is the smallest node spanning it (the first in start
+ * order on a tie); it takes the comment as leading on the first node after
+ * the comment inside that container. Comments are swept in source order with
+ * a heap of the nodes open at each comment, so a large file (a bundled
+ * dependency the analysis reads for reactive exports) costs O((N + C) log N),
+ * not O(N × C).
  */
 function attachComments(program: Program, comments: OxcComment[]): void {
   if (comments.length === 0) return;
@@ -66,36 +136,48 @@ function attachComments(program: Program, comments: OxcComment[]): void {
     return (b.end ?? 0) - (a.end ?? 0);
   });
 
-  for (const comment of comments) {
+  const ordered = comments
+    .map((comment, order) => ({ comment, order }))
+    .sort((a, b) => a.comment.start - b.comment.start || a.comment.end - b.comment.end || a.order - b.order);
+  const containers: (Node | null)[] = new Array<Node | null>(comments.length).fill(null);
+  const open = new CandidateHeap();
+  let next = 0;
+  for (const { comment, order } of ordered) {
+    while (next < nodes.length && (nodes[next]!.start ?? 0) <= comment.start) {
+      const node = nodes[next]!;
+      if (node.type !== "Program") {
+        open.push({ node, index: next, span: (node.end ?? 0) - (node.start ?? 0) });
+      }
+      next++;
+    }
+    let top = open.peek();
+    while (top && (top.node.end ?? -1) < comment.end) {
+      open.pop();
+      top = open.peek();
+    }
+    containers[order] = top ? top.node : null;
+  }
+
+  comments.forEach((comment, order) => {
     const mapped: Comment = {
       type: comment.type === "Line" ? "CommentLine" : "CommentBlock",
       value: comment.value,
     };
-    let container: Node | null = null;
-    let containerSpan = Number.POSITIVE_INFINITY;
-    for (const node of nodes) {
-      if (node.type === "Program") continue;
-      if (!containsSpan(node, comment.start, comment.end)) continue;
-      const span = (node.end ?? 0) - (node.start ?? 0);
-      if (span < containerSpan) {
-        container = node;
-        containerSpan = span;
-      }
-    }
+    const container = containers[order] ?? null;
 
     // `{/* note */}`: the comment is the whole JSX expression. No other oxc
     // node can span exactly a comment.
     if (container?.type === "JSXEmptyExpression") {
       const list = (container.leadingComments ??= []) as Comment[];
       list.push(mapped);
-      continue;
+      return;
     }
 
     let leading: Node | null = null;
-    for (const node of nodes) {
+    for (let i = firstStartingAt(nodes, comment.end); i < nodes.length; i++) {
+      const node = nodes[i]!;
       if (node.type === "Program" || node === container) continue;
-      const start = node.start ?? 0;
-      if (start < comment.end) continue;
+      if (container && (node.start ?? 0) > (container.end ?? -1)) break;
       if (
         container &&
         !containsSpan(container, node.start ?? 0, node.end ?? 0)
@@ -108,16 +190,16 @@ function attachComments(program: Program, comments: OxcComment[]): void {
     if (leading) {
       const list = (leading.leadingComments ??= []) as Comment[];
       list.push(mapped);
-      continue;
+      return;
     }
     if (container) {
       const list = (container.innerComments ??= []) as Comment[];
       list.push(mapped);
-      continue;
+      return;
     }
     const list = (program.trailingComments ??= []) as Comment[];
     list.push(mapped);
-  }
+  });
 }
 
 /**

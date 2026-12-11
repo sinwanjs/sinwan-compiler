@@ -38,6 +38,7 @@ const files = [
   "uncalled-component-props.test.ts",
   "partial-graph-props.test.ts",
   "destructured-snapshot.test.ts",
+  "comment-attach-scale.test.ts",
 ].map((file) => path.join(testsDir, file));
 
 const result = Bun.spawnSync({

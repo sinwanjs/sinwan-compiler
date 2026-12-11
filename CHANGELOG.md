@@ -2,6 +2,12 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.0.4] — Fast Startup With Large Dependencies
+
+### Fixed
+
+- **The first compile of a project with the analyzer cache took seconds per large dependency.** To find reactive exports, the analysis parses the modules a file imports, packages included, and attaching each comment to its node compared it with every node of the file: O(nodes × comments). A `vite.config.ts` importing `vite` (in nearly every Vite app, scanned since 2.0.2) cost about 7.5 s before the first file compiled, and vite-plugin-sinwan's own test timed out. Comments are now attached in one sweep, O((nodes + comments) log nodes): the same import takes about 0.2 s, and 277 files (the compiler, sinwan-ui-core, the registry, sinflow, Vite's bundles) parse 22 times faster with every comment on the same node as before.
+
 ## [2.0.3] — SW110 Without False Positives on Containers and Raw Props
 
 ### Fixed
