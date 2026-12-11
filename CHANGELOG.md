@@ -2,6 +2,13 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.0.6] — Dev Server Startup on Real Projects
+
+### Fixed
+
+- **The first page of a dev server never loaded once the app had been built.** The project scan of the analyzer cache (the plugins' default `cache: true`, since 2.0.2) walked the whole root except `node_modules` and `.git`, so it analyzed the build's minified bundles in `dist/`: in ui-test, 177 files, one of which alone took 194 s. The scan now skips `dist`, `build`, `out`, `coverage` and dot-folders (`.sinwan`, `.next`, `.cache`, …); their files are not counted as callers, and a component in them keeps all its props reactive.
+- **Scope analysis grew with the square of the code's nesting.** Registering a scope's declarations used `path.get()`, which crawled every nested function again (references included) for each enclosing scope, and `get("body.3")` built a path for every statement of the body to return one. Seeding now registers declarations without crawling, and an index builds only that child. Analyzing a 248 KB minified bundle went from 194 s to 0.7 s, a 24 KB one from 4.2 s to 0.15 s; ui-test's whole first scan takes 2 s. Compiled output is unchanged (all 606 tests).
+
 ## [2.0.5] — A sinway Store Passed Whole in JSX
 
 ### Fixed

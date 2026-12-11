@@ -113,7 +113,7 @@ function registerVariableDeclaration(
   for (let j = 0; j < decls.length; j++) {
     registerPattern(
       decls[j]!.id as Node,
-      singlePath(stmtPath.get(`declarations.${j}`)),
+      singlePath(seedPath(stmtPath, `declarations.${j}`)),
       target,
       kind,
     );
@@ -174,13 +174,13 @@ function seedScopeBindings(scope: Scope): void {
     ) {
       scope.register(
         node.id.name,
-        new Binding(node.id, singlePath(path.get("id")), "hoisted"),
+        new Binding(node.id, singlePath(seedPath(path, "id")), "hoisted"),
       );
     }
     for (let i = 0; i < node.params.length; i++) {
       registerPattern(
         node.params[i]!,
-        singlePath(path.get(`params.${i}`)),
+        singlePath(seedPath(path, `params.${i}`)),
         scope,
         "param",
       );
@@ -188,13 +188,13 @@ function seedScopeBindings(scope: Scope): void {
   }
 
   if (node.type === "ForStatement" && t.isVariableDeclaration(node.init)) {
-    registerVariableDeclaration(node.init, singlePath(path.get("init")), scope);
+    registerVariableDeclaration(node.init, singlePath(seedPath(path, "init")), scope);
   }
   if (
     (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
     t.isVariableDeclaration(node.left)
   ) {
-    registerVariableDeclaration(node.left, singlePath(path.get("left")), scope);
+    registerVariableDeclaration(node.left, singlePath(seedPath(path, "left")), scope);
   }
   if (
     node.type === "CatchClause" &&
@@ -203,7 +203,7 @@ function seedScopeBindings(scope: Scope): void {
   ) {
     registerPattern(
       node.param as Node,
-      singlePath(path.get("param")),
+      singlePath(seedPath(path, "param")),
       scope,
       "const",
     );
@@ -214,13 +214,13 @@ function seedScopeBindings(scope: Scope): void {
       // ESTree: a SwitchCase's `consequent` is always a statement list.
       const consequent = cases[i]!.consequent;
       if (!Array.isArray(consequent)) continue;
-      const casePath = singlePath(path.get(`cases.${i}`));
+      const casePath = singlePath(seedPath(path, `cases.${i}`));
       for (let j = 0; j < consequent.length; j++) {
         const stmt = consequent[j]!;
         if (!t.isVariableDeclaration(stmt)) continue;
         registerVariableDeclaration(
           stmt,
-          singlePath(casePath.get(`consequent.${j}`)),
+          singlePath(seedPath(casePath, `consequent.${j}`)),
           scope,
         );
       }
@@ -231,7 +231,7 @@ function seedScopeBindings(scope: Scope): void {
     const body = (node.body as Node[]) ?? [];
     for (let i = 0; i < body.length; i++) {
       const stmt = body[i]!;
-      const stmtPath = singlePath(path.get(`body.${i}`));
+      const stmtPath = singlePath(seedPath(path, `body.${i}`));
       if (t.isVariableDeclaration(stmt)) {
         registerVariableDeclaration(stmt, stmtPath, scope);
       } else if (t.isFunctionDeclaration(stmt) && t.isIdentifier(stmt.id)) {
@@ -256,7 +256,7 @@ function seedScopeBindings(scope: Scope): void {
               local.name,
               new Binding(
                 local,
-                singlePath(stmtPath.get(`specifiers.${j}`)),
+                singlePath(seedPath(stmtPath, `specifiers.${j}`)),
                 "module",
               ),
             );
@@ -273,7 +273,7 @@ function seedScopeBindings(scope: Scope): void {
           fnId.name,
           new Binding(
             fnId,
-            singlePath(stmtPath.get("declaration")),
+            singlePath(seedPath(stmtPath, "declaration")),
             "hoisted",
           ),
         );
@@ -288,7 +288,7 @@ function seedScopeBindings(scope: Scope): void {
           classId.name,
           new Binding(
             classId,
-            singlePath(stmtPath.get("declaration")),
+            singlePath(seedPath(stmtPath, "declaration")),
             "const",
           ),
         );
@@ -300,11 +300,11 @@ function seedScopeBindings(scope: Scope): void {
         const decl = stmt.declaration;
         const kind = String(decl.kind);
         const decls = decl.declarations;
-        const declPath = singlePath(stmtPath.get("declaration"));
+        const declPath = singlePath(seedPath(stmtPath, "declaration"));
         for (let j = 0; j < decls.length; j++) {
           registerPattern(
             decls[j]!.id as Node,
-            singlePath(declPath.get(`declarations.${j}`)),
+            singlePath(seedPath(declPath, `declarations.${j}`)),
             scope,
             kind,
           );
@@ -409,6 +409,68 @@ function childPath(
   return path;
 }
 
+/**
+ * The path at `dotPath` below `from`. A scope node met on the way gets a new
+ * scope, prepared by `prepare`: `get` crawls it (bindings and references),
+ * scope seeding only registers its bindings. An index after a list key
+ * (`body.3`) builds that one child, not the whole list.
+ */
+function resolvePath(from: Path, dotPath: string, prepare: (scope: Scope) => void): Path | Path[] {
+  const parts = dotPath.split(".");
+  let current: Path | Path[] = from;
+  const make = (node: Node, parentPath: Path, key: string | number, container: Node | Node[], listKey: string | null): Path => {
+    if (!isScopeNode(node)) return new Path(node, parentPath.node, parentPath, key, container, listKey, parentPath.scope);
+    const scope = new Scope(parentPath, parentPath.scope);
+    const path = new Path(node, parentPath.node, parentPath, key, container, listKey, scope);
+    scope.path = path;
+    prepare(scope);
+    return path;
+  };
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index]!;
+    if (Array.isArray(current)) {
+      current = current[Number(part)]!;
+      continue;
+    }
+    const node = current.node;
+    if (/^\d+$/.test(part)) {
+      throw new Error(`Unexpected index without array at ${dotPath}`);
+    }
+    const value = node[part];
+    if (Array.isArray(value)) {
+      const next = parts[index + 1];
+      const item = next !== undefined && /^\d+$/.test(next) ? value[Number(next)] : undefined;
+      if (item && typeof item === "object" && "type" in item) {
+        current = make(item as Node, current, Number(next), value as Node[], part);
+        index++;
+        continue;
+      }
+      const owner: Path = current;
+      const paths: Path[] = [];
+      for (let i = 0; i < value.length; i++) {
+        const c = value[i];
+        if (!c || typeof c !== "object" || !("type" in c)) continue;
+        paths.push(make(c as Node, owner, i, value as Node[], part));
+      }
+      current = paths;
+      continue;
+    }
+    if (value && typeof value === "object" && "type" in (value as object)) {
+      current = make(value as Node, current, part, node, null);
+      continue;
+    }
+    const empty = new Path({ type: "EmptyStatement" }, node, current, part, node, null, current.scope);
+    empty._hubEmpty = true;
+    current = empty;
+  }
+  return current;
+}
+
+/** `path.get(dotPath)` for scope seeding: scope nodes on the way only get their bindings registered, never a full crawl. */
+function seedPath(path: Path, dotPath: string): Path | Path[] {
+  return resolvePath(path, dotPath, seedScopeBindings);
+}
+
 export class Path {
   node: Node;
   parent: Node | null;
@@ -455,99 +517,7 @@ export class Path {
 
   /** Resolve dotted path like `declaration.declarations.0` or `arguments`. */
   get(dotPath: string): Path | Path[] {
-    const parts = dotPath.split(".");
-    let current: Path | Path[] = this;
-    for (const part of parts) {
-      if (Array.isArray(current)) {
-        current = current[Number(part)]!;
-        continue;
-      }
-      const node = current.node;
-      if (/^\d+$/.test(part)) {
-        throw new Error(`Unexpected index without array at ${dotPath}`);
-      }
-      const value = node[part];
-      if (Array.isArray(value)) {
-        const paths: Path[] = [];
-        for (let i = 0; i < value.length; i++) {
-          const c = value[i];
-          if (!c || typeof c !== "object" || !("type" in c)) continue;
-          let childScope = current.scope;
-          let childPath: Path;
-          if (isScopeNode(c as Node)) {
-            childScope = new Scope(current, current.scope);
-            childPath = new Path(
-              c as Node,
-              node,
-              current,
-              i,
-              value as Node[],
-              part,
-              childScope,
-            );
-            childScope.path = childPath;
-            childScope.crawl();
-          } else {
-            childPath = new Path(
-              c as Node,
-              node,
-              current,
-              i,
-              value as Node[],
-              part,
-              childScope,
-            );
-          }
-          paths.push(childPath);
-        }
-        // Attach numeric index access for `argPaths[0]`
-        current = paths;
-        continue;
-      }
-      if (value && typeof value === "object" && "type" in (value as object)) {
-        const childNode = value as Node;
-        let childScope = current.scope;
-        if (isScopeNode(childNode)) {
-          childScope = new Scope(current, current.scope);
-          // Temporary path for crawl seeding
-          const tmp = new Path(
-            childNode,
-            node,
-            current,
-            part,
-            node,
-            null,
-            childScope,
-          );
-          childScope.path = tmp;
-          childScope.crawl();
-          current = tmp;
-        } else {
-          current = new Path(
-            childNode,
-            node,
-            current,
-            part,
-            node,
-            null,
-            childScope,
-          );
-        }
-      } else {
-        const empty = new Path(
-          { type: "EmptyStatement" },
-          node,
-          current,
-          part,
-          node,
-          null,
-          current.scope,
-        );
-        empty._hubEmpty = true;
-        current = empty;
-      }
-    }
-    return current;
+    return resolvePath(this, dotPath, (scope) => scope.crawl());
   }
 
   getFunctionParent(): Path | null {

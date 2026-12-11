@@ -64,6 +64,18 @@ describe("Path", () => {
     expect(singlePath(ifPath!.get("alternate.argument")).node.type).toBe("EmptyStatement");
   });
 
+  test("get: an index builds that child only, with its scope; a missing index gives nothing", () => {
+    const [program] = pathsOf("function f(a) { function g() {} return a; } f(1);", "Program");
+    const fn = singlePath(program!.get("body.0"));
+    expect(fn.node.type).toBe("FunctionDeclaration");
+    expect(fn.scope.getBinding("a")?.kind).toBe("param");
+    expect(fn.scope.getBinding("a")?.referenced).toBe(true);
+    expect(singlePath(fn.get("params.0")).node.type).toBe("Identifier");
+    expect(fn.get("params.5")).toBeUndefined();
+    const body = program!.get("body");
+    expect(Array.isArray(body) ? body.length : 0).toBe(2);
+  });
+
   test("replace errors name what is wrong", () => {
     const [program] = pathsOf("a;", "Program");
     expect(() => program!.replaceWith(t.identifier("x"))).toThrow("Cannot replace root");

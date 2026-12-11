@@ -78,4 +78,20 @@ describe("props narrowed only when every caller is known", () => {
     cache.update(base, fs.readFileSync(base, "utf-8"));
     expect(cache.reactiveProps.get(base)?.get("Base")).toEqual(new Set());
   });
+
+  it("the scan skips build output and dot-folders: their files are no callers, and components there keep every prop", () => {
+    const base = write("src/Base.tsx", BASE);
+    const mine = write("src/Mine.tsx", staticCaller("./Base"));
+    for (const folder of ["dist", "build", "out", "coverage", ".cache"]) write(`${folder}/Other.tsx`, reactiveCaller("../src/Base"));
+    const cache = new AnalyzerCache({ root: dir });
+    cache.update(mine, fs.readFileSync(mine, "utf-8"));
+    cache.update(base, fs.readFileSync(base, "utf-8"));
+    expect(cache.reactiveProps.get(base)?.get("Base")).toEqual(new Set());
+
+    const built = write("dist/Built.tsx", BASE);
+    const caller = write("src/UsesBuilt.tsx", staticCaller("../dist/Built"));
+    cache.update(caller, fs.readFileSync(caller, "utf-8"));
+    cache.update(built, fs.readFileSync(built, "utf-8"));
+    expect(cache.reactiveProps.get(built)?.get("Base")).toEqual(new Set(["path", "label", "children"]));
+  });
 });

@@ -903,6 +903,14 @@ function createResolver(
   };
 }
 
+/** Folders the project scan never enters: dependencies, build output, coverage reports and dot-folders (`.git`, `.sinwan`, `.next`, …). */
+const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "out", "coverage"]);
+
+/** Whether the scan skips a folder of this name: its files are no app source, so no caller of a component lives there. */
+function isSkippedDir(name: string): boolean {
+  return SKIPPED_DIRS.has(name) || name.startsWith(".");
+}
+
 function findFiles(root: string, extensions: string[]): string[] {
   const files: string[] = [];
   function walk(dir: string) {
@@ -915,7 +923,7 @@ function findFiles(root: string, extensions: string[]): string[] {
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === "node_modules" || entry.name === ".git") continue;
+        if (isSkippedDir(entry.name)) continue;
         walk(fullPath);
       } else if (
         entry.isFile() &&
@@ -1042,13 +1050,14 @@ export function analyzeProject(options: {
 }
 
 /**
- * Whether `file` is inside `dir` and not under a `node_modules` folder. The
- * analyses scan such files, so they know every call site in them.
+ * Whether `file` is inside `dir` and not under a folder the scan skips
+ * (`node_modules`, build output, dot-folders). The analyses scan such files,
+ * so they know every call site in them.
  */
 function isScannedPath(dir: string, file: string): boolean {
   const relative = path.relative(dir, file);
   if (relative.startsWith("..") || path.isAbsolute(relative)) return false;
-  return !relative.split(path.sep).includes("node_modules");
+  return !relative.split(path.sep).slice(0, -1).some(isSkippedDir);
 }
 
 /**
