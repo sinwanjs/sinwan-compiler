@@ -2,6 +2,12 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.0.5] — A sinway Store Passed Whole in JSX
+
+### Fixed
+
+- **The compile crashed on a store passed as a prop.** `const [graph, setGraph] = createStore(…)` (or `persistStore`) recorded `graph` as a store binding without its root and path, so `<Editor state={graph} />` stopped the compile with `undefined is not an object (evaluating 'binding.path.length')`, and `const { user } = state` with `Spread syntax requires ...iterable`. The binding now has its root and an empty path, like a `createMutable` store: the store object is passed as is, and reads under it (`state.user.name`, `user.name`) stay live. Found while moving ui-test's workflow editor onto a sinway store with `temporal` for sinflow.
+
 ## [2.0.4] — Fast Startup With Large Dependencies
 
 ### Fixed

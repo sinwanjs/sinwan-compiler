@@ -1259,7 +1259,10 @@ function trackLocalScopeBindings(
           if (t.isArrayPattern(id)) {
             const first = id.elements[0];
             if (first && t.isIdentifier(first)) {
-              scope.bindings.set(first.name, { kind: source.kind } as Binding);
+              scope.bindings.set(
+                first.name,
+                source.kind === "mutable" ? { kind: "mutable", root: first.name, path: [] } : ({ kind: source.kind } as Binding),
+              );
             }
             // `const [state, setState, api] = createStore(…)`: `api.store.x` is a store read.
             const third = id.elements[2];
