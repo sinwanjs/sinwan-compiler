@@ -3299,7 +3299,7 @@ function isSilentSnapshotInitializer(
   scope: ReactiveScope,
   names: ImportNames,
 ): boolean {
-  if (isFunctionLike(init) || isReactiveSourceCall(init, names)) return false;
+  if (isFunctionLike(init) || isReactiveContainer(init, scope, names)) return false;
   if (t.isCallExpression(init)) {
     const callee = t.unwrapParens(init.callee as t.Node);
     const name = t.isIdentifier(callee)
@@ -3307,9 +3307,39 @@ function isSilentSnapshotInitializer(
       : t.isMemberExpression(callee) && t.isIdentifier(callee.property)
         ? callee.property.name
         : "";
-    if (/^(use|create)[A-Z]/.test(name)) return false;
+    if (/^(use|create)[A-Z]/.test(name) || RAW_PROPS_READERS.has(name)) return false;
   }
   return containsReactiveRead(init, scope);
+}
+
+/** `getRawProps(props)` and `getSpreadProps(props)` return props with their getters kept, so destructuring them is not a snapshot. */
+const RAW_PROPS_READERS: ReadonlySet<string> = new Set(["getRawProps", "getSpreadProps"]);
+
+/**
+ * Whether `expr` evaluates to a reactive container rather than a value: a
+ * `signal`/`computed`/store call, a local bound to one, or a choice between
+ * containers (`controlled ? computed(() => props.open) : openLocal`). The
+ * choice is made once on purpose; reads of the container (`open.value`) stay
+ * live, so it is not a silent snapshot.
+ */
+function isReactiveContainer(expr: t.Expression, scope: ReactiveScope, names: ImportNames): boolean {
+  const node = t.unwrapParens(expr) as t.Expression;
+  if (isReactiveSourceCall(node, names)) return true;
+  if (t.isIdentifier(node)) {
+    const kind = scope.bindings.get(node.name)?.kind;
+    return kind === "signal" || kind === "computed" || kind === "mutable";
+  }
+  if (node.type === "ConditionalExpression") {
+    return [node.consequent, node.alternate].every(
+      (branch) => branch != null && isReactiveContainer(branch as t.Expression, scope, names),
+    );
+  }
+  if (node.type === "LogicalExpression") {
+    return [node.left, node.right].every(
+      (side) => side != null && isReactiveContainer(side as t.Expression, scope, names),
+    );
+  }
+  return false;
 }
 
 /** Adds `import { computed as _$computed } from "sinwan/reactivity"` once. */

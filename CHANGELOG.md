@@ -2,6 +2,12 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.0.3] — SW110 Without False Positives on Containers and Raw Props
+
+### Fixed
+
+- **SW110 reported locals that stay live.** A choice between reactive containers, the controlled/uncontrolled pattern `const open = "open" in props ? computed(() => Boolean(props.open)) : openLocal`, was reported as read once: the choice is made once on purpose, and every read of the container (`open.value`) is live. Destructuring `getRawProps(props)` or `getSpreadProps(props)` was reported too, although raw props keep their getters (`const { children, ...rest } = getRawProps(props)` passes `children` on live). Neither is reported now; a choice that can yield a plain value (`cond ? compute(props) : local`) still is. Found by running `dev: true` over sinwan-ui-core, where all nine reports were these two patterns.
+
 ## [2.0.2] — Props of Components Rendered Through Maps
 
 ### Fixed
