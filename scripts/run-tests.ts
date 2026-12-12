@@ -41,6 +41,7 @@ const files = [
   "comment-attach-scale.test.ts",
   "store-binding-in-jsx.test.ts",
   "transform-cache.test.ts",
+  "transform-pool.test.ts",
 ].map((file) => path.join(testsDir, file));
 
 const result = Bun.spawnSync({

@@ -1,0 +1,74 @@
+# sinwan-compiler — transform-pool
+
+> Source: src/transform-pool.ts · Import: `sinwan-compiler` (`TransformPool`, `defaultPoolSize`, `TransformPoolOptions`, `TransformResolverOptions`; `handlePoolRequest` and the request/response types are internal) · Types: dist/transform-pool.d.ts
+
+## Purpose
+
+Runs the compiler on several cores. A bundler loads many files at once (Bun calls a plugin's async `onLoad` for all of them before the first one finishes), but `transformJSX` and the analysis are synchronous, so on one thread they run one file after another. `bun-plugin-sinwan` 2.2+ sends both to a pool of Bun workers (`workers` option, on by default). On cazview (537 files analyzed, 337 compiled, 4 workers) analysis plus compile went from 11.6 s to 5.9 s with the same output. Bun only (`Worker`).
+
+## API
+
+### `class TransformPool` — public
+
+`new TransformPool({ size?, resolver?, cacheDir?, workerUrl? })`.
+
+- `transform(code, filename, options?): Promise<CachedTransform>` — `transformJSX` in a worker (with `cacheDir`, a `TransformCache` in that folder, llms.transform-cache.txt). The options that change the output and `analyzeMetadata` are copied to the worker with each call; `resolveImport` is not sent (functions cannot cross threads): the workers resolve imports with their own resolver built from `resolver`. Diagnostics come back with the result and are reported on the calling thread through `onDiagnostic` (default `console.warn`). A compile error rejects with its message.
+- `analyze(filePath): Promise<ModuleSnapshot | null>` — `snapshotModule` (llms.analyze.txt) in a worker: pass `(file) => pool.analyze(file)` to `AnalyzerCache.scanWith`.
+- `close()` — stops the workers; calls in progress reject with `TransformPool closed`.
+- `size` — the worker count.
+- Each call goes to an idle worker, starting one while all are busy and fewer than `size` exist, else to the one with the fewest calls in progress. Workers start on first use and do not keep the process alive while idle (a build script exits when it is done).
+
+### `type TransformPoolOptions` — public
+
+`size` (default `defaultPoolSize(navigator.hardwareConcurrency)`, at least 1), `resolver`, `cacheDir`, `workerUrl` (a worker entry to start instead of this package's `transform-worker`; it must post `{ ready: true }` once it listens, then answer with `handlePoolRequest`).
+
+### `type TransformResolverOptions` — public
+
+`{ root, tsConfigPath?, bunfigPath?, workspaces? }`: the settings of the app's `AnalyzerCache`, so workers resolve aliases and workspace packages the same way. Without it imported components get no metadata, as `transformJSX` without `resolveImport`.
+
+### `defaultPoolSize(cpus: number): number` — public
+
+One less than the cores, between 1 and 4. Each worker warms its own caches (the scans of imported libraries), and on an 8-core laptop with 4 performance cores 4 workers beat 7.
+
+### `handlePoolRequest(request): PoolResponse` — internal
+
+The worker's body: a `{ kind: "transform" }` request compiles (keeping one resolver per resolver settings and one `TransformCache` per folder), a `{ kind: "analyze" }` request returns the file's snapshot. Types `TransformRequest`, `AnalyzeRequest`, `PoolRequest`, `PoolResponse`, and `PoolReady` (`{ ready: true }`, posted by a worker once it listens: the pool holds a worker's requests until then, since a message sent while the worker still loads its imports could be lost).
+
+## How it works
+
+`transform-worker` (llms.transform-worker.txt) answers each message with `handlePoolRequest`. The plugin first awaits `AnalyzerCache.scanWith(pool.analyze)`, so the whole project is analyzed in parallel before the first file's `update`; that `update` then only parses the modules its recompute reaches (as for a restored cache) and propagates the props on the main thread; each file's compile then goes to the pool with the current metadata.
+
+## Examples
+
+```ts
+// Bun
+import { AnalyzerCache, TransformPool } from "sinwan-compiler";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "pool-"));
+const file = join(root, "App.tsx");
+const code = `export const App = () => <p>hi</p>;`;
+writeFileSync(file, code);
+const pool = new TransformPool({ size: 2, resolver: { root } });
+const cache = new AnalyzerCache({ root });
+await cache.scanWith((path) => pool.analyze(path));
+cache.update(file, code);
+const { code: output } = await pool.transform(code, file, { analyzeMetadata: cache.reactiveProps });
+console.log(output.includes("hi")); // true
+pool.close();
+```
+
+## Pitfalls
+
+- The first compiles in each worker are slower: each worker scans the imported libraries for `@sinwan-pure`/`@sinwan-reactive` and stores on its own. More workers than performance cores usually makes a build slower, not faster.
+- `analyzeMetadata` is copied on every call; it is small (file → export → props), but do not put large objects in it.
+- A worker that crashes rejects its calls in progress; the pool starts no replacement for it.
+- In `bun test`, do not check a pooled call with `expect(promise).rejects`: it waits without running the event loop, so a rejection that arrives as a worker message is never seen and the test times out. Await `promise.then(() => …, (error) => …)` instead.
+
+## Related
+
+- llms.transform-worker.txt — the worker entry
+- llms.transform-cache.txt — `TransformCache`, used by workers with `cacheDir`
+- llms.analyze.txt — `AnalyzerCache.scanWith`, `snapshotModule`, `ModuleSnapshot`

@@ -1,6 +1,6 @@
 # sinwan-compiler — analyze
 
-> Source: src/analyze.ts · Import: `sinwan-compiler` (`analyze`, `analyzeProject`, `analyzeModule`, `loadMetadata`, `AnalyzerCache`, `AnalyzeOptions`, `ModuleAnalysis`, `ProjectAnalysis`, `ImportedCallSite`, `ImportInfo`, `WorkspacesConfig`; `ReExport`, `loadWorkspacePackages` are internal) · Types: dist/analyze.d.ts
+> Source: src/analyze.ts · Import: `sinwan-compiler` (`analyze`, `analyzeProject`, `analyzeModule`, `loadMetadata`, `AnalyzerCache`, `snapshotModule`, `ModuleSnapshot`, `AnalyzeOptions`, `ModuleAnalysis`, `ProjectAnalysis`, `ImportedCallSite`, `ImportInfo`, `WorkspacesConfig`; `ReExport`, `loadWorkspacePackages` are internal) · Types: dist/analyze.d.ts
 
 ## Purpose
 
@@ -24,9 +24,13 @@ One file: `{ filePath, imports: Map<local, ImportInfo>, exports: Map<name, fn>, 
 
 Reads the JSON back (an empty map when the file is missing or invalid).
 
+### `snapshotModule(filePath, resolveImport?): ModuleSnapshot | null` — public
+
+Reads and analyzes the file and returns its analysis as plain data (`type ModuleSnapshot`: what the cache file stores per module, with functions as source ranges and the source `hash`), or `null` when it cannot be read or parsed. Plain data crosses threads: `TransformPool` workers return it to `AnalyzerCache.scanWith`.
+
 ### `class AnalyzerCache` — public
 
-The incremental version for dev servers: `new AnalyzerCache({ root, extensions?, tsConfigPath?, bunfigPath?, workspaces?, resolve?, cachePath? })`; `update(file, code)` re-analyzes a file and recomputes the files linked to it; `remove(file)` drops it and recomputes both its importers and the modules it imported; `save()` writes `cachePath` now; `update` and `remove` write it 500 ms after the last change instead (a cold start updates every file once). The constructor restores it lazily: it checks each entry's source hash (entries whose source changed are skipped) and parses an entry only when a recompute reaches it or `modules` is read, so a restart in which nothing changed parses nothing; the files whose props were computed are trusted again only when every cached file is unchanged. An `update` with the same source as the module already known (`ModuleAnalysis.hash`) is a no-op once that file's props are computed, so a dev server's first page recomputes the graph a few times, not once per file. `reactiveProps` and `modules` are the current results. Resolution also finds modules that exist only in the cache (HMR).
+The incremental version for dev servers: `new AnalyzerCache({ root, extensions?, tsConfigPath?, bunfigPath?, workspaces?, resolve?, cachePath? })`; `update(file, code)` re-analyzes a file and recomputes the files linked to it; `remove(file)` drops it and recomputes both its importers and the modules it imported; `save()` writes `cachePath` now; `update` and `remove` write it 500 ms after the last change instead (a cold start updates every file once). The constructor restores it lazily: it checks each entry's source hash (entries whose source changed are skipped) and parses an entry only when a recompute reaches it or `modules` is read, so a restart in which nothing changed parses nothing; the files whose props were computed are trusted again only when every cached file is unchanged. An `update` with the same source as the module already known (`ModuleAnalysis.hash`) is a no-op once that file's props are computed, so a dev server's first page recomputes the graph a few times, not once per file. `scanWith(analyze)` (async, since 2.2.0) runs the project scan up front with `analyze(filePath): Promise<ModuleSnapshot | null>` for every file not known yet, all at once (`TransformPool.analyze` runs them in workers, llms.transform-pool.txt); the snapshots join the graph like restored entries, parsed only when a recompute reaches them, and the scan `update` would run is done. Call it once before the first `update`. `reactiveProps` and `modules` are the current results. Resolution also finds modules that exist only in the cache (HMR).
 
 ### `type WorkspacesConfig` — public
 

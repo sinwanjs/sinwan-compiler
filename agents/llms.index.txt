@@ -14,13 +14,14 @@ Every export, and the doc that documents it:
 | --- | --- |
 | `transformJSX`, `TransformOptions`, `COMPILER_TEMPLATE_SLOT_PROTOCOL` | llms.transform.txt |
 | `TransformCache`, `CachedTransform` | llms.transform-cache.txt |
+| `TransformPool`, `defaultPoolSize`, `TransformPoolOptions`, `TransformResolverOptions` | llms.transform-pool.txt |
 | `formatDiagnostic`, `DiagnosticCode`, `DiagnosticHandler`, `SinwanDiagnostic` | llms.diagnostics.txt |
 | `autoWrapComponents` | llms.auto-cc.txt |
 | `rewriteLiveCcDestructure` | llms.live-cc-destructure.txt |
 | `IMAGE_MODULE`, `ImageTransformError`, `rewriteImageElements`, `ImageHost`, `ImageTransformOptions` | image/llms.transform-pass.txt |
 | `BUN_ONLY_IMAGE_MESSAGE`, `BunOnlyImageError` | image/llms.runtime-guard.txt |
 | `IMAGE_QUERY_PATTERN` | image/llms.query.txt |
-| `analyze`, `analyzeProject`, `analyzeModule`, `loadMetadata`, `AnalyzerCache`, `AnalyzeOptions`, `ModuleAnalysis`, `ProjectAnalysis`, `ImportedCallSite`, `ImportInfo`, `WorkspacesConfig` | llms.analyze.txt |
+| `analyze`, `analyzeProject`, `analyzeModule`, `loadMetadata`, `AnalyzerCache`, `snapshotModule`, `ModuleSnapshot`, `AnalyzeOptions`, `ModuleAnalysis`, `ProjectAnalysis`, `ImportedCallSite`, `ImportInfo`, `WorkspacesConfig` | llms.analyze.txt |
 | `collectExportedComponents`, `ExportedComponent` | llms.exports.txt |
 | `runAnalyzeCli` | llms.cli.txt |
 | `parse`, `generate`, `ParseOptions`, `GenerateOptions`, `GenerateResult` | ast/llms.ast.txt |

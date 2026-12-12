@@ -2,6 +2,16 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.2.0] — Analysis and Compiles on Several Cores
+
+The analysis and the compiles ran on one thread, one file after another, although a bundler loads all files at once. On cazview (537 files analyzed, 337 compiled) a production build took 12.5 s, of which 0.7 s was Bun; with bun-plugin-sinwan 2.2 it takes 6.2 s, and a dev server's cold start went from 13.2 s to 7.4 s. The output is identical (every file of cazview's `dist/` compared).
+
+### Added
+
+- **`TransformPool`**: `transformJSX` (or a `TransformCache`, `cacheDir`) on a pool of Bun workers. `transform(code, filename, options)` returns a promise; `analyzeMetadata` is copied to the worker, imports are resolved by the workers' own resolver (`resolver`: the app's `AnalyzerCache` settings), diagnostics are reported on the calling thread. `analyze(filePath)` returns a module's snapshot. `defaultPoolSize(cpus)`: one less than the cores, at most 4 (on an 8-core laptop with 4 performance cores, 4 workers beat 7). Idle workers do not keep the process alive. llms.transform-pool.txt.
+- **`AnalyzerCache.scanWith(analyze)`**: runs the project scan up front with an async analyzer (`TransformPool.analyze`), all files at once; the snapshots join the graph like restored cache entries and are parsed only when a recompute reaches them.
+- **`snapshotModule(filePath, resolveImport?)`** and **`type ModuleSnapshot`**: a module's analysis as plain data, the form the cache file stores and workers send back.
+
 ## [2.1.0] — Fast Dev Server Start
 
 A dev server's first page on a large app (cazview, 337 compiled files) took 68 s. It now takes about 13 s on a cold start and about 1 s after a restart (bun-plugin-sinwan 2.1 with `cache.cachePath`); compiled output is unchanged (every file of cazview compared with 2.0.6, and all 619 tests).

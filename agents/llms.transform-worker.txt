@@ -1,0 +1,35 @@
+# sinwan-compiler — transform-worker
+
+> Source: src/transform-worker.ts · Import: internal (started by `TransformPool` as `dist/transform-worker.js`) · Types: dist/transform-worker.d.ts
+
+## Purpose
+
+The Bun worker entry of `TransformPool`: answers each message with `handlePoolRequest(message)` (llms.transform-pool.txt). It has no state of its own beyond what `handlePoolRequest` keeps (one resolver per resolver settings, one `TransformCache` per folder, and the compiler's module caches).
+
+## API
+
+No exports. The module sets `self.onmessage` to post `handlePoolRequest(event.data)` back, then posts `{ ready: true }` (`PoolReady`) so the pool sends its held requests.
+
+## How it works
+
+`TransformPool` starts it from the URL next to its own module: `transform-worker.ts` when the pool runs from the sources (tests), `transform-worker.js` from `dist/` (the build lists it as an entry point).
+
+## Examples
+
+```ts
+// Bun
+import { TransformPool } from "sinwan-compiler";
+
+const pool = new TransformPool({ size: 1 }); // starts dist/transform-worker.js on first use
+const { code } = await pool.transform(`export const A = () => <b>a</b>;`, "/app/A.tsx");
+console.log(code.length > 0); // true
+pool.close();
+```
+
+## Pitfalls
+
+- Bundling the compiler into another package must keep `transform-worker.js` next to the module that holds `TransformPool`, or pass `workerUrl`.
+
+## Related
+
+- llms.transform-pool.txt — `TransformPool`, `handlePoolRequest`

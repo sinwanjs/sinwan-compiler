@@ -8,6 +8,12 @@
 export { transformJSX, type TransformOptions } from "./transform";
 export { TransformCache, type CachedTransform } from "./transform-cache";
 export {
+  TransformPool,
+  defaultPoolSize,
+  type TransformPoolOptions,
+  type TransformResolverOptions,
+} from "./transform-pool";
+export {
   formatDiagnostic,
   type DiagnosticCode,
   type DiagnosticHandler,
@@ -31,6 +37,8 @@ export {
   analyzeModule,
   loadMetadata,
   AnalyzerCache,
+  snapshotModule,
+  type ModuleSnapshot,
   type AnalyzeOptions,
   type ModuleAnalysis,
   type ProjectAnalysis,

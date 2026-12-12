@@ -119,6 +119,12 @@ type SerializedImportedCallSite = {
   spreads: t.Expression[];
 };
 
+/**
+ * A module's analysis as plain data (what the cache file stores, and what a worker sends back): the functions are
+ * source ranges, found again when the module is parsed on the thread that uses it.
+ */
+export type ModuleSnapshot = SerializedModule;
+
 type SerializedModule = {
   imports: Record<string, ImportInfo>;
   exports: Record<string, FunctionRef>;
@@ -236,6 +242,21 @@ function serializeModule(mod: ModuleAnalysis): SerializedModule {
     })),
     hash: mod.hash,
   };
+}
+
+/**
+ * Reads and analyzes `filePath` and returns its {@link ModuleSnapshot}, or `null` when it cannot be read or parsed.
+ * Used by `TransformPool` workers to analyze a project's files in parallel (`AnalyzerCache.scanWith`).
+ */
+export function snapshotModule(
+  filePath: string,
+  resolveImport?: (source: string, fromFile: string) => string | null,
+): ModuleSnapshot | null {
+  try {
+    return serializeModule(analyzeModule(fs.readFileSync(filePath, "utf-8"), filePath, resolveImport));
+  } catch {
+    return null;
+  }
 }
 
 function restoreModule(
@@ -1470,6 +1491,31 @@ export class AnalyzerCache {
       }
     }
     return affected;
+  }
+
+  /**
+   * Analyzes the source files of the root and workspaces that are not known yet with `analyze` (for example
+   * `TransformPool.analyze`, which runs in workers), all at once, before the first recompute: `update` then only parses
+   * the modules a recompute reaches. Afterwards the scan `update` would run is done. Call it once, before the first
+   * `update`.
+   */
+  async scanWith(analyze: (filePath: string) => Promise<ModuleSnapshot | null>): Promise<void> {
+    if (this.scanned) return;
+    const unique = new Set<string>();
+    for (const dir of this.scanDirs) {
+      for (const file of findFiles(dir, this.extensions)) {
+        if (!this.isKnown(file)) unique.add(file);
+      }
+    }
+    const files = Array.from(unique);
+    const snapshots = await Promise.all(files.map((file) => analyze(file)));
+    files.forEach((file, index) => {
+      const snapshot = snapshots[index];
+      if (!snapshot || this.isKnown(file)) return;
+      this.pending.set(file, snapshot);
+      this.addImporters(file, snapshot);
+    });
+    this.scanned = true;
   }
 
   /** Analyzes every source file of the root and workspaces once, so their call sites are in the graph before the first recompute. */

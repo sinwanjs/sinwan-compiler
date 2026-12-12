@@ -17,7 +17,7 @@ async function emitDeclarations() {
 async function buildBundle() {
   console.log("📦  Bundling with Bun.build");
   await Bun.build({
-    entrypoints: [`${ROOT}/src/index.ts`, `${ROOT}/src/bin.ts`, `${ROOT}/src/image/index.ts`],
+    entrypoints: [`${ROOT}/src/index.ts`, `${ROOT}/src/bin.ts`, `${ROOT}/src/image/index.ts`, `${ROOT}/src/transform-worker.ts`],
     outdir: DIST,
     root: `${ROOT}/src`,
     target: "bun",
