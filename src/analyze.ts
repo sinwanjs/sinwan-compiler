@@ -10,6 +10,7 @@
 import { parse } from "./ast/parse";
 import * as t from "./ast/types";
 import { traverse } from "./ast/traverse";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -22,6 +23,7 @@ import {
   propagateReactiveProps,
   containsReactiveValue,
   trackReactiveImports,
+  withStampMemo,
   type ReactiveScope,
   type CallSite,
 } from "./reactive-wrap";
@@ -64,6 +66,8 @@ export type ModuleAnalysis = {
   localScopes: Map<t.Function, ReactiveScope>;
   localCallGraph: Map<t.Function, CallSite[]>;
   importedCallSites: ImportedCallSite[];
+  /** Hash of the source the analysis was made from: an update with the same source is skipped. */
+  hash: string;
 };
 
 export type ProjectAnalysis = {
@@ -124,15 +128,38 @@ type SerializedModule = {
   localScopes: Record<string, SerializedScope>;
   localCallGraph: Record<string, SerializedCallSite[]>;
   importedCallSites: SerializedImportedCallSite[];
+  hash: string;
 };
 
 /** Bumped when `SerializedModule` changes: older caches are ignored, not misread. */
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
+
+/** How long the cache waits after the last update before writing its file: a cold start updates every file once. */
+const SAVE_DELAY_MS = 500;
+
+/** Hash of a module's source, to tell an unchanged file from an edited one. */
+function contentHash(code: string): string {
+  return createHash("sha1").update(code).digest("base64");
+}
+
+/** {@link contentHash} of the file on disk, or `null` when it cannot be read. */
+function sourceHash(filePath: string): string | null {
+  try {
+    return contentHash(fs.readFileSync(filePath, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+/** What the cache follows between modules: the sources of a module's imported call sites and re-exports. */
+type ModuleLinks = { importedCallSites: { source: string }[]; reExports: { source: string }[] };
 
 type SerializedCache = {
   version: typeof CACHE_VERSION;
   modules: Record<string, SerializedModule>;
   reactiveProps: Record<string, Record<string, string[]>>;
+  /** Files whose reactive props were computed when the cache was written. */
+  fresh: string[];
 };
 
 function functionRef(fn: t.Function): FunctionRef {
@@ -143,18 +170,17 @@ function refKey(ref: FunctionRef): string {
   return `${ref.start}:${ref.end}`;
 }
 
-function findFunctionByRef(ast: t.Node, ref: FunctionRef): t.Function | null {
-  let found: t.Function | null = null;
+/** Every function of `ast` by its source range ({@link refKey}), built in one traversal. */
+function indexFunctions(ast: t.Node): Map<string, t.Function> {
+  const index = new Map<string, t.Function>();
   traverse(ast, {
     Function(path: any) {
       const node = path.node as t.Function;
-      if (node.start === ref.start && node.end === ref.end) {
-        found = node;
-        path.stop();
-      }
+      const key = refKey(functionRef(node));
+      if (!index.has(key)) index.set(key, node);
     },
   });
-  return found;
+  return index;
 }
 
 function serializeReactiveProps(
@@ -208,6 +234,7 @@ function serializeModule(mod: ModuleAnalysis): SerializedModule {
       props: s.props,
       spreads: s.spreads,
     })),
+    hash: mod.hash,
   };
 }
 
@@ -222,28 +249,33 @@ function restoreModule(
     return null;
   }
 
+  const hash = contentHash(code);
+  if (serialized.hash !== hash) return null;
+
   const ast = parse(code, {
     sourceType: "module",
     plugins: ["jsx", "typescript"],
   });
+  const functions = indexFunctions(ast);
+  const findFunctionByRef = (ref: FunctionRef): t.Function | null => functions.get(refKey(ref)) ?? null;
 
   const imports = new Map<string, ImportInfo>(
     Object.entries(serialized.imports),
   );
   const exports = new Map<string, t.Function>();
   for (const [name, ref] of Object.entries(serialized.exports)) {
-    const fn = findFunctionByRef(ast, ref);
+    const fn = findFunctionByRef(ref);
     if (!fn) return null;
     exports.set(name, fn);
   }
   const defaultExport = serialized.defaultExport
-    ? findFunctionByRef(ast, serialized.defaultExport)
+    ? findFunctionByRef(serialized.defaultExport)
     : null;
   if (serialized.defaultExport && !defaultExport) return null;
 
   const componentFunctions = new Set<t.Function>();
   for (const ref of serialized.componentFunctions) {
-    const fn = findFunctionByRef(ast, ref);
+    const fn = findFunctionByRef(ref);
     if (!fn) return null;
     componentFunctions.add(fn);
   }
@@ -252,7 +284,7 @@ function restoreModule(
   for (const [key, scope] of Object.entries(serialized.localScopes)) {
     const ref = parseRefKey(key);
     if (!ref) return null;
-    const fn = findFunctionByRef(ast, ref);
+    const fn = findFunctionByRef(ref);
     if (!fn) return null;
     localScopes.set(fn, {
       bindings: new Map(Object.entries(scope.bindings)),
@@ -263,11 +295,11 @@ function restoreModule(
   for (const [key, sites] of Object.entries(serialized.localCallGraph)) {
     const ref = parseRefKey(key);
     if (!ref) return null;
-    const callerFn = findFunctionByRef(ast, ref);
+    const callerFn = findFunctionByRef(ref);
     if (!callerFn) return null;
     const restored: CallSite[] = [];
     for (const s of sites) {
-      const callee = findFunctionByRef(ast, s.callee);
+      const callee = findFunctionByRef(s.callee);
       if (!callee) return null;
       restored.push({
         callee,
@@ -280,7 +312,7 @@ function restoreModule(
 
   const importedCallSites: ImportedCallSite[] = [];
   for (const s of serialized.importedCallSites) {
-    const caller = findFunctionByRef(ast, s.caller);
+    const caller = findFunctionByRef(s.caller);
     if (!caller) return null;
     importedCallSites.push({
       caller,
@@ -301,6 +333,7 @@ function restoreModule(
     localScopes,
     localCallGraph,
     importedCallSites,
+    hash,
   };
 }
 
@@ -501,6 +534,7 @@ export function analyzeModule(
     localScopes,
     localCallGraph,
     importedCallSites,
+    hash: contentHash(code),
   };
 }
 
@@ -1170,13 +1204,18 @@ export class AnalyzerCache {
   workspaces?: WorkspacesConfig;
   cachePath?: string;
   resolve: (source: string, fromFile: string) => string | null;
-  modules: Map<string, ModuleAnalysis> = new Map();
   reactiveProps: Map<string, Map<string, Set<string>>> = new Map();
+  private analyzed: Map<string, ModuleAnalysis> = new Map();
+  /** Modules restored from the cache file and not parsed yet: their source matched, and a recompute parses them when it reaches them. */
+  private pending: Map<string, SerializedModule> = new Map();
   // filePath -> set of files that import it (for targeted recompute).
   private importers: Map<string, Set<string>> = new Map();
   /** The root and the workspace packages: scanned once, so every caller in them is known before props are narrowed. */
   private scanDirs: string[];
   private scanned = false;
+  /** Files whose reactive props were computed against the current graph: an unchanged update of one of them is a no-op. */
+  private fresh: Set<string> = new Set();
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: {
     root: string;
@@ -1206,56 +1245,90 @@ export class AnalyzerCache {
       );
     // Resolve against in-memory modules first so dev/HMR updates do not
     // require files to exist on disk yet.
-    this.resolve = withInMemoryModules(diskResolver, (file) => this.modules.has(file), this.extensions);
+    this.resolve = withInMemoryModules(diskResolver, (file) => this.isKnown(file), this.extensions);
 
     if (this.cachePath) {
       this.restore();
     }
   }
 
+  /** Every module known so far, by file; reading it parses the modules still waiting from the cache file. */
+  get modules(): Map<string, ModuleAnalysis> {
+    for (const filePath of Array.from(this.pending.keys())) this.materialize(filePath);
+    return this.analyzed;
+  }
+
+  /**
+   * Analyzes `code` as the new source of `filePath` and recomputes the reactive props of the files it affects. The
+   * same source as last time does nothing once its props are computed (a cold start loads every file, and the first
+   * recompute already covers the files it reaches). The cache file is written shortly after the last update.
+   */
   update(filePath: string, code: string): void {
-    const oldMod = this.modules.get(filePath);
+    withStampMemo(() => this.apply(filePath, code));
+  }
+
+  private apply(filePath: string, code: string): void {
+    const oldMod = this.analyzed.get(filePath) ?? this.pending.get(filePath);
+    if (oldMod?.hash === contentHash(code)) {
+      if (this.fresh.has(filePath)) return;
+      this.recomputeFor([filePath]);
+      this.scheduleSave();
+      return;
+    }
     const newMod = analyzeModule(code, filePath, this.resolve);
-    this.modules.set(filePath, newMod);
-    if (oldMod) this.removeImporters(oldMod);
-    this.addImporters(newMod);
+    if (oldMod) this.removeImporters(filePath, oldMod);
+    this.pending.delete(filePath);
+    this.analyzed.set(filePath, newMod);
+    this.addImporters(filePath, newMod);
     this.recomputeFor([filePath]);
-    this.save();
+    this.scheduleSave();
   }
 
   remove(filePath: string): void {
-    const oldMod = this.modules.get(filePath);
+    const oldMod = this.analyzed.get(filePath) ?? this.pending.get(filePath);
     const affected = new Set(this.importers.get(filePath) ?? []);
     if (oldMod) {
       for (const site of oldMod.importedCallSites) {
-        const resolved = this.resolve(site.source, oldMod.filePath);
+        const resolved = this.resolve(site.source, filePath);
         if (resolved) affected.add(resolved);
       }
     }
-    this.modules.delete(filePath);
+    this.analyzed.delete(filePath);
+    this.pending.delete(filePath);
     this.importers.delete(filePath);
-    if (oldMod) this.removeImporters(oldMod);
+    if (oldMod) this.removeImporters(filePath, oldMod);
+    this.fresh.delete(filePath);
     this.recomputeFor(affected);
-    this.save();
+    this.scheduleSave();
   }
 
+  /** Writes the cache file now (and cancels a pending write). */
   save(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
     if (!this.cachePath) return;
     const data: SerializedCache = {
       version: CACHE_VERSION,
-      modules: Object.fromEntries(
-        Array.from(this.modules.entries()).map(([filePath, mod]) => [
-          filePath,
-          serializeModule(mod),
-        ]),
-      ),
+      modules: Object.fromEntries([
+        ...this.pending,
+        ...Array.from(this.analyzed, ([filePath, mod]): [string, SerializedModule] => [filePath, serializeModule(mod)]),
+      ]),
       reactiveProps: serializeReactiveProps(this.reactiveProps),
+      fresh: Array.from(this.fresh),
     };
     const dir = path.dirname(this.cachePath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
     fs.writeFileSync(this.cachePath, JSON.stringify(data));
+  }
+
+  private scheduleSave(): void {
+    if (!this.cachePath || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.save(), SAVE_DELAY_MS);
+    this.saveTimer.unref?.();
   }
 
   private restore(): void {
@@ -1270,17 +1343,19 @@ export class AnalyzerCache {
     }
     if (data.version !== CACHE_VERSION) return;
 
+    let complete = true;
     for (const [filePath, serialized] of Object.entries(data.modules)) {
-      const mod = restoreModule(filePath, serialized);
-      if (mod) {
-        this.modules.set(filePath, mod);
+      if (sourceHash(filePath) === serialized.hash) {
+        this.pending.set(filePath, serialized);
+      } else {
+        complete = false;
       }
     }
 
     // Rebuild reverse importer index from restored modules.
     this.importers = new Map();
-    for (const mod of this.modules.values()) {
-      this.addImporters(mod);
+    for (const [filePath, serialized] of this.pending) {
+      this.addImporters(filePath, serialized);
     }
 
     this.reactiveProps = new Map();
@@ -1291,45 +1366,76 @@ export class AnalyzerCache {
       }
       this.reactiveProps.set(filePath, map);
     }
+    if (complete) {
+      for (const filePath of data.fresh) {
+        if (this.pending.has(filePath)) this.fresh.add(filePath);
+      }
+    }
   }
 
-  /** Files `mod` depends on for analysis: modules its JSX imports from, and modules it re-exports. */
-  private dependencies(mod: ModuleAnalysis): string[] {
+  private isKnown(filePath: string): boolean {
+    return this.analyzed.has(filePath) || this.pending.has(filePath);
+  }
+
+  /** The analysis of `filePath` if known, parsing it when it is still waiting from the cache file. */
+  private known(filePath: string): ModuleAnalysis | undefined {
+    return this.analyzed.get(filePath) ?? this.materialize(filePath);
+  }
+
+  /** Parses a module restored from the cache file; one whose source changed since is analyzed from disk instead. */
+  private materialize(filePath: string): ModuleAnalysis | undefined {
+    const serialized = this.pending.get(filePath);
+    if (!serialized) return undefined;
+    this.pending.delete(filePath);
+    const restored = restoreModule(filePath, serialized);
+    if (restored) {
+      this.analyzed.set(filePath, restored);
+      return restored;
+    }
+    this.removeImporters(filePath, serialized);
+    const mod = this.ensureAnalyzed(filePath);
+    if (mod) this.addImporters(filePath, mod);
+    return mod;
+  }
+
+  /** Files a module depends on for analysis: modules its JSX imports from, and modules it re-exports. */
+  private dependencies(filePath: string, mod: ModuleLinks): string[] {
     const sources = [
       ...mod.importedCallSites.map((site) => site.source),
       ...mod.reExports.map((reExport) => reExport.source),
     ];
     const files: string[] = [];
     for (const source of sources) {
-      const resolvedFile = this.resolve(source, mod.filePath);
+      const resolvedFile = this.resolve(source, filePath);
       if (resolvedFile) files.push(resolvedFile);
     }
     return files;
   }
 
-  private addImporters(mod: ModuleAnalysis): void {
-    for (const resolvedFile of this.dependencies(mod)) {
+  private addImporters(filePath: string, mod: ModuleLinks): void {
+    for (const resolvedFile of this.dependencies(filePath, mod)) {
       let set = this.importers.get(resolvedFile);
       if (!set) {
         set = new Set();
         this.importers.set(resolvedFile, set);
       }
-      set.add(mod.filePath);
+      set.add(filePath);
     }
   }
 
-  private removeImporters(mod: ModuleAnalysis): void {
-    for (const resolvedFile of this.dependencies(mod)) {
-      this.importers.get(resolvedFile)?.delete(mod.filePath);
+  private removeImporters(filePath: string, mod: ModuleLinks): void {
+    for (const resolvedFile of this.dependencies(filePath, mod)) {
+      this.importers.get(resolvedFile)?.delete(filePath);
     }
   }
 
   private ensureAnalyzed(filePath: string): ModuleAnalysis | undefined {
-    if (this.modules.has(filePath)) return this.modules.get(filePath);
+    const known = this.analyzed.get(filePath);
+    if (known) return known;
     try {
       const code = fs.readFileSync(filePath, "utf-8");
       const mod = analyzeModule(code, filePath, this.resolve);
-      this.modules.set(filePath, mod);
+      this.analyzed.set(filePath, mod);
       return mod;
     } catch {
       return undefined;
@@ -1344,10 +1450,10 @@ export class AnalyzerCache {
       if (affected.has(current)) continue;
 
       // Lazily analyze workspace files so they are included in the subgraph.
-      let mod = this.modules.get(current);
+      let mod = this.known(current);
       if (!mod) {
         mod = this.ensureAnalyzed(current);
-        if (mod) this.addImporters(mod);
+        if (mod) this.addImporters(current, mod);
       }
       if (!mod) continue;
       affected.add(current);
@@ -1359,7 +1465,7 @@ export class AnalyzerCache {
 
       // Add imported and re-exported modules so the subgraph has enough
       // context to propagate (a barrel's re-exports lead to the component).
-      for (const resolved of this.dependencies(mod)) {
+      for (const resolved of this.dependencies(current, mod)) {
         if (!affected.has(resolved)) queue.push(resolved);
       }
     }
@@ -1372,9 +1478,9 @@ export class AnalyzerCache {
     this.scanned = true;
     for (const dir of this.scanDirs) {
       for (const file of findFiles(dir, this.extensions)) {
-        if (this.modules.has(file)) continue;
+        if (this.isKnown(file)) continue;
         const mod = this.ensureAnalyzed(file);
-        if (mod) this.addImporters(mod);
+        if (mod) this.addImporters(file, mod);
       }
     }
   }
@@ -1385,8 +1491,9 @@ export class AnalyzerCache {
 
     const subgraphModules = new Map<string, ModuleAnalysis>();
     for (const filePath of affected) {
-      const mod = this.modules.get(filePath);
+      const mod = this.analyzed.get(filePath);
       if (mod) subgraphModules.set(filePath, mod);
+      this.fresh.add(filePath);
     }
 
     const globalLocalScopes = new Map<t.Function, ReactiveScope>();

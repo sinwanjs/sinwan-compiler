@@ -9,7 +9,7 @@
 import { numericStyleValue } from "./style-units";
 import { autoWrapComponents } from "./auto-cc";
 import { rewriteLiveCcDestructure } from "./live-cc-destructure";
-import { wrapReactiveExpressions } from "./reactive-wrap";
+import { withStampMemo, wrapReactiveExpressions } from "./reactive-wrap";
 import { parse, generate, traverse, t } from "./ast";
 import { rewriteImageElements, type ImageTransformOptions } from "./image/transform-pass";
 import { lintJsx } from "./lint-jsx";
@@ -678,6 +678,14 @@ export function transformJSX(
   code: string,
   filename: string,
   options: TransformOptions = {},
+): { code: string; map?: any } {
+  return withStampMemo(() => transformModule(code, filename, options));
+}
+
+function transformModule(
+  code: string,
+  filename: string,
+  options: TransformOptions,
 ): { code: string; map?: any } {
   const ast = parse(code, {
     sourceType: "module",

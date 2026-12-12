@@ -49,7 +49,7 @@ Also reactive: `.value` reads of any identifier (signals from another module, `i
 
 ### Internal
 
-`collectReactiveImports(ast, filename, resolveImport): ReactiveImports` (`{ objects, functions, stores, storeApis }`: the `@sinwan-reactive` and factory-made module values and the sinway stores, of this file and of imported files, cached by modification time), `getComponentExpressionInfo(path)`, `resolveLocalObjectLiteral(...)` (a local `const props = {…}` used as a spread).
+`collectReactiveImports(ast, filename, resolveImport): ReactiveImports` (`{ objects, functions, stores, storeApis }`: the `@sinwan-reactive` and factory-made module values and the sinway stores, of this file and of imported files, cached by modification time), `withStampMemo(fn)` (runs `fn` reading each file's modification time once: `transformJSX` and `AnalyzerCache.update` run inside it, so the cached scans they check share their `stat` calls; nested calls reuse the outer memo), `captureStamps(fn)` (runs `fn` with a memo of its own and returns `{ value, stamps }`: the modification time of every file it checked, for `TransformCache`), `fileStamp(file)` (a file's modification time, -1 when missing; a file under `node_modules` counts as its package's `package.json`, which a reinstall rewrites, so a barrel such as `lucide` that re-exports 1,700 files costs one check), `getComponentExpressionInfo(path)`, `resolveLocalObjectLiteral(...)` (a local `const props = {…}` used as a spread).
 
 ## How it works
 

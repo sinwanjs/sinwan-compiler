@@ -6,6 +6,7 @@
  */
 
 export { transformJSX, type TransformOptions } from "./transform";
+export { TransformCache, type CachedTransform } from "./transform-cache";
 export {
   formatDiagnostic,
   type DiagnosticCode,

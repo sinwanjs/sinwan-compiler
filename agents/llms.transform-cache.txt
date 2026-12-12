@@ -1,0 +1,59 @@
+# sinwan-compiler — transform-cache
+
+> Source: src/transform-cache.ts · Import: `sinwan-compiler` (`TransformCache`, `CachedTransform`) · Types: dist/transform-cache.d.ts
+
+## Purpose
+
+Keeps each file's compiled output on disk so a restarted dev server skips the compile of every file whose inputs did not change. `bun-plugin-sinwan` 2.1+ uses it when `cache.cachePath` is set (a `transform/` folder next to the cache file). Compiling is the slow part of a dev server's first page; with every file cached, a restart costs about as much as bundling without the compiler.
+
+## API
+
+### `class TransformCache` — public
+
+`new TransformCache({ dir })`; `transform(code, filename, options?): CachedTransform` has `transformJSX`'s signature (llms.transform.txt) and returns `{ code, map?, cached }`.
+
+- One JSON file per source file in `dir` (named by a hash of the file name), replaced when the file is compiled again: the folder holds one entry per file, not one per edit.
+- A stored output is reused only when all of these are unchanged: the compiler version, `filename`, the options that change the output (`hoist`, `derivedLocals`, `dev`, `explicitBindings`, `images`), the source; the reactive-props metadata of each file the compile looked up in `analyzeMetadata` (an `AnalyzerCache`'s `reactiveProps`); the modification time of every other file the compile read (the cached scans of imported modules for `@sinwan-pure`, `@sinwan-reactive` and stores; a file of an installed package counts as its `package.json`, see `fileStamp` in llms.reactive-wrap.txt).
+- A reused output reports its diagnostics again through `onDiagnostic` (default `console.warn`), so warnings still show after a restart.
+- With `analyze` (a metadata file path) it compiles every time.
+- An unreadable or malformed entry is compiled again; a write that fails is ignored.
+
+### `manifestVersion(url: URL): string` — internal
+
+The `version` of the `package.json` at `url`, `"unknown"` when missing or unreadable; the cache key uses the compiler's own version, read once when the module loads.
+
+### `type CachedTransform` — public
+
+`{ code: string; map?: unknown; cached: boolean }`.
+
+## How it works
+
+On a miss it compiles inside `captureStamps` (llms.reactive-wrap.txt), which records the modification time of every file checked during the compile, and passes a `Map` that records each `get` of the metadata; both lists are stored with the output. On the next call the entry is valid when its input hash matches and every recorded time and metadata entry still match.
+
+## Examples
+
+```ts
+// any environment (Bun)
+import { TransformCache } from "sinwan-compiler";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const cache = new TransformCache({ dir: join(mkdtempSync(join(tmpdir(), "tc-")), "transform") });
+const code = `export const App = () => <p>hi</p>;`;
+console.log(cache.transform(code, "/app/App.tsx", { dev: true }).cached); // false
+console.log(cache.transform(code, "/app/App.tsx", { dev: true }).cached); // true
+console.log(cache.transform(code, "/app/App.tsx", { dev: false }).cached); // false (options changed)
+```
+
+## Pitfalls
+
+- An import that resolved to nothing when the entry was written and resolves later (a file created at a path an import already named) is not detected until the importing file or its metadata changes: restart after such a change if a component behaves as before, or delete the folder.
+- Editing a file inside `node_modules` by hand is not detected (installed packages are tracked by their `package.json`); reinstall the package or delete the folder.
+- Keep the folder out of git (`.sinwan/` in `.gitignore`).
+
+## Related
+
+- llms.transform.txt — `transformJSX`, `TransformOptions`
+- llms.analyze.txt — `AnalyzerCache`, the metadata it records reads of
+- llms.reactive-wrap.txt — `captureStamps`, `fileStamp`

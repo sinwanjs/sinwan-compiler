@@ -21,6 +21,7 @@ These files describe the `sinwan-compiler` package for coding agents. Each file 
 
 - [index](llms.index.txt): every export and its doc
 - [transform](llms.transform.txt): `transformJSX`, `TransformOptions`, templates and slots
+- [transform-cache](llms.transform-cache.txt): `TransformCache` — compiled output kept on disk across dev-server restarts
 - [reactive-wrap](llms.reactive-wrap.txt): what is wrapped and what is not; derived locals; the analysis helpers
 - [auto-cc](llms.auto-cc.txt): `autoWrapComponents` — which functions become `cc` components
 - [live-cc-destructure](llms.live-cc-destructure.txt): `rewriteLiveCcDestructure` — live destructured props and spreads

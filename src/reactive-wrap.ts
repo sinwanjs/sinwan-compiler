@@ -262,8 +262,66 @@ interface FileScan<T> {
   stamps: Map<string, number>;
 }
 
-function fileStamp(file: string): number {
-  return fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? -1;
+let stampMemo: Map<string, number> | null = null;
+
+/**
+ * Runs `fn` with each file's modification time read once: one compile treats the files it reads as unchanged while it
+ * runs, so the scans it checks for freshness share their `stat` calls.
+ */
+export function withStampMemo<T>(fn: () => T): T {
+  if (stampMemo) return fn();
+  stampMemo = new Map();
+  try {
+    return fn();
+  } finally {
+    stampMemo = null;
+  }
+}
+
+/**
+ * Runs `fn` with a memo of its own and returns the modification time of every file it checked: the files whose cached
+ * scans (`@sinwan-pure`, `@sinwan-reactive`, stores) the result depends on. Internal: `TransformCache`.
+ */
+export function captureStamps<T>(fn: () => T): { value: T; stamps: Map<string, number> } {
+  const outer = stampMemo;
+  const memo = new Map<string, number>();
+  stampMemo = memo;
+  try {
+    return { value: fn(), stamps: memo };
+  } finally {
+    stampMemo = outer;
+  }
+}
+
+const NODE_MODULES = `${path.sep}node_modules${path.sep}`;
+
+/**
+ * The file whose modification time stands for `file`: itself, or for a file of an installed package its
+ * `package.json`, which a reinstall rewrites. A barrel such as `lucide` re-exports thousands of files; checking one
+ * file per package keeps the scans that follow it cheap.
+ */
+function stampTarget(file: string): string {
+  const index = file.lastIndexOf(NODE_MODULES);
+  if (index < 0) return file;
+  const start = index + NODE_MODULES.length;
+  const parts = file.slice(start).split(path.sep);
+  const name = parts[0]?.startsWith("@") ? `${parts[0]}${path.sep}${parts[1] ?? ""}` : (parts[0] ?? "");
+  return `${file.slice(0, start)}${name}${path.sep}package.json`;
+}
+
+/** The stamps of a scan that read only `file`, keyed by its {@link stampTarget}. */
+function ownStamp(file: string): Map<string, number> {
+  return new Map([[stampTarget(file), fileStamp(file)]]);
+}
+
+/** A file's modification time in milliseconds (an installed package's `package.json` for its files), or -1 when it does not exist. */
+export function fileStamp(file: string): number {
+  const target = stampTarget(file);
+  const memo = stampMemo?.get(target);
+  if (memo !== undefined) return memo;
+  const stamp = fs.statSync(target, { throwIfNoEntry: false })?.mtimeMs ?? -1;
+  stampMemo?.set(target, stamp);
+  return stamp;
 }
 
 /** The cached scan of `file`, unless it or a file it re-exports from changed. */
@@ -472,7 +530,7 @@ function scanPureExports(
   depth = 0,
 ): FileScan<Map<string, PureExportKind>> {
   const pure = new Map<string, PureExportKind>();
-  const scan = { value: pure, stamps: new Map([[filePath, fileStamp(filePath)]]) };
+  const scan = { value: pure, stamps: ownStamp(filePath) };
   if (depth > 10) return scan; // prevent infinite re-export cycles
   let code: string;
   try {
@@ -944,7 +1002,7 @@ function scanReactiveModule(
 ): FileScan<ReactiveModule> {
   const scan: FileScan<ReactiveModule> = {
     value: { locals: new Map(), exports: new Map() },
-    stamps: new Map([[filePath, fileStamp(filePath)]]),
+    stamps: ownStamp(filePath),
   };
   if (depth > 10) return scan; // re-export cycles
   let ast: t.Node;
@@ -971,7 +1029,7 @@ function reactiveModuleOf(
   // Mark the file while it is scanned, so an import cycle reads it as empty.
   reactiveModuleCache.set(filePath, {
     value: { locals: new Map(), exports: new Map() },
-    stamps: new Map([[filePath, fileStamp(filePath)]]),
+    stamps: ownStamp(filePath),
   });
   const scan = scanReactiveModule(filePath, resolveImport, depth);
   reactiveModuleCache.set(filePath, scan);
@@ -3608,7 +3666,7 @@ function scanReaderExports(
   const cached = freshScan(readerParamCache, filePath);
   if (cached) return cached;
   const found = new Map<string, number[]>();
-  const scan = { value: found, stamps: new Map([[filePath, fileStamp(filePath)]]) };
+  const scan = { value: found, stamps: ownStamp(filePath) };
   readerParamCache.set(filePath, scan);
   if (depth > 10) return scan;
   let code: string;

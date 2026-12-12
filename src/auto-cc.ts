@@ -165,9 +165,12 @@ function ccCall(arg: t.Expression, ccName: string): t.CallExpression {
 }
 
 /** Keeps `<T>` and the return type when a declaration is rebuilt. */
+/** `fn` with the types and the source range of the declaration it replaces: the analyzer cache finds functions by range. */
 function withTypes(fn: t.Function, from: t.Function): t.Function {
   fn.typeParameters = from.typeParameters;
   fn.returnType = from.returnType;
+  fn.start = from.start;
+  fn.end = from.end;
   return fn;
 }
 

@@ -2,6 +2,24 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.1.0] — Fast Dev Server Start
+
+A dev server's first page on a large app (cazview, 337 compiled files) took 68 s. It now takes about 13 s on a cold start and about 1 s after a restart (bun-plugin-sinwan 2.1 with `cache.cachePath`); compiled output is unchanged (every file of cazview compared with 2.0.6, and all 619 tests).
+
+### Added
+
+- **`TransformCache`**: `transformJSX` with each file's output kept on disk (`new TransformCache({ dir }).transform(code, filename, options)`). An output is reused only when the compiler version, the options, the source, the reactive-props metadata the compile looked up and the modification time of every other file it read are unchanged; a reused compile reports its diagnostics again. llms.transform-cache.txt.
+- **`ModuleAnalysis.hash`**: hash of the source a module was analyzed from.
+
+### Fixed
+
+- **The analyzer cache did expensive work for every file the bundler loaded:**
+  - `update` wrote the whole cache file (16 MB on cazview) after each file. It is now written 500 ms after the last change (`save()` still writes at once).
+  - `update` re-analyzed the file and recomputed its linked graph even when its source was the one the startup scan had just read. An update with the same source is now skipped once the file's props are computed, so the first page recomputes the graph a few times instead of once per file.
+  - Restoring the cache file parsed every file and walked its syntax tree once per stored function (17 s on cazview). Restoring now checks each entry's source hash and parses an entry only when a recompute reaches it (or `modules` is read): a restart in which nothing changed parses nothing. Entries whose source changed are dropped (before, a changed file could restore if its functions kept their offsets), and restored props are trusted only when every cached file is unchanged. The cache format is version 3; older files are ignored.
+- **Auto-wrapped components never restored from the cache.** `export function Card()` became a new function node without a source range, so its cache entry could not find it and the module (most of a sinwan-ui app's `components/ui/`, and `App.tsx`) was analyzed again on every start. The wrapped function keeps the declaration's range.
+- **Each compile checked the same files' modification times thousands of times.** The cached scans of imported modules (`@sinwan-pure`, `@sinwan-reactive`, stores) check their files on every use: a compile now reads each file's time once (`withStampMemo`), and a file of an installed package counts as its `package.json` (`fileStamp`), so a barrel such as `lucide`, which re-exports 1,700 files, costs one check instead of 1,700.
+
 ## [2.0.6] — Dev Server Startup on Real Projects
 
 ### Fixed

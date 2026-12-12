@@ -13,6 +13,7 @@ Every export, and the doc that documents it:
 | Export | Doc |
 | --- | --- |
 | `transformJSX`, `TransformOptions`, `COMPILER_TEMPLATE_SLOT_PROTOCOL` | llms.transform.txt |
+| `TransformCache`, `CachedTransform` | llms.transform-cache.txt |
 | `formatDiagnostic`, `DiagnosticCode`, `DiagnosticHandler`, `SinwanDiagnostic` | llms.diagnostics.txt |
 | `autoWrapComponents` | llms.auto-cc.txt |
 | `rewriteLiveCcDestructure` | llms.live-cc-destructure.txt |
