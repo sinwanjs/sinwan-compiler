@@ -2410,6 +2410,23 @@ function isChildrenPropRead(expr: t.Expression, scope: ReactiveScope): boolean {
   return isPropRoot(node.object as t.Expression, scope);
 }
 
+/**
+ * `<form action>` and `<input>`/`<button formAction>` also take a function to
+ * run on submit, so the runtime cannot tell a bare getter from one. A live read
+ * there is always emitted as `_$bindAttr`.
+ */
+function isActionAttribute(exprPath: {
+  parentPath?: { node: t.Node; parentPath?: { node: t.Node } };
+}): boolean {
+  const attribute = exprPath.parentPath?.node;
+  const opening = exprPath.parentPath?.parentPath?.node;
+  if (!t.isJSXAttribute(attribute) || !t.isJSXOpeningElement(opening)) return false;
+  const tag = opening.name;
+  if (!t.isJSXIdentifier(attribute.name) || !t.isJSXIdentifier(tag)) return false;
+  if (attribute.name.name === "action") return tag.name === "form";
+  return attribute.name.name === "formAction" && (tag.name === "input" || tag.name === "button");
+}
+
 function createBindingDescriptor(
   expr: t.Expression,
   exprPath: any,
@@ -4113,6 +4130,7 @@ export function wrapReactiveExpressions(
   // ─── Pass 2: Transform (single traverse) ─────────────────
   // Track whether any expression needed the `resolve` runtime helper.
   let needsResolve = false;
+  let needsBindAttr = false;
 
   traverse(ast, {
     Function(path: any) {
@@ -4174,12 +4192,14 @@ export function wrapReactiveExpressions(
             if (transformPropMemberAccess(expr, scope)) {
               needsResolve = true;
             }
+            const markRead = !options.explicitBindings && isActionAttribute(exprPath);
+            if (markRead) needsBindAttr = true;
             exprPath.replaceWith(
               t.jsxExpressionContainer(
                 createBindingDescriptor(
                   expr,
                   exprPath,
-                  options,
+                  markRead ? { explicitBindings: true } : options,
                   scope,
                   childrenGetter,
                 ),
@@ -4190,6 +4210,15 @@ export function wrapReactiveExpressions(
       });
     },
   });
+
+  if (needsBindAttr) {
+    (ast as t.File).program.body.unshift(
+      t.importDeclaration(
+        [t.importSpecifier(t.identifier("_$bindAttr"), t.identifier("_$bindAttr"))],
+        t.stringLiteral("sinwan/renderer/web"),
+      ),
+    );
+  }
 
   // If any prop-rooted member expression was transformed, add the runtime
   // `resolve` import so `_$resolve` is in scope at runtime. `hasUnwrapImport`

@@ -53,7 +53,7 @@ Also reactive: `.value` reads of any identifier (signals from another module, `i
 
 ## How it works
 
-Wrapped expressions become `() => expr`, or with `explicitBindings` `_$bindText`/`_$bindAttr`/`_$bindStyle`/`_$bindClass` descriptors on native elements. A prop read through the props object becomes `_$unwrap(props).x` inside the getter.
+Wrapped expressions become `() => expr`, or with `explicitBindings` `_$bindText`/`_$bindAttr`/`_$bindStyle`/`_$bindClass` descriptors on native elements. A live read on `<form action>` or `<input>`/`<button formAction>` is always `_$bindAttr(name, () => expr)`, imported from `sinwan/renderer/web`: these attributes also take a function to run on submit, and the runtime (sinwan 2.8.1 or later) could not tell a bare getter from one. A prop read through the props object becomes `_$unwrap(props).x` inside the getter.
 
 ## Examples
 

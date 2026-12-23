@@ -2,6 +2,13 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.2.1] — Live Form Actions
+
+### Fixed
+
+- **`<form action={url.value}>` lost its URL.** `action` on a form, and `formAction` on `<input>` and `<button>`, also take a function to run on submit. A live read was emitted as `() => url.value`, which looks the same as `() => save()`, so the runtime took it for a submit function: the form had no `action` attribute, on the client or in server HTML, and submitting did nothing. Such a read is now emitted as `_$bindAttr("action", () => url.value)`, with or without `explicitBindings`. A function, a signal and an inline `action={() => save()}` are emitted as before. **Needs sinwan 2.8.1**: with an older sinwan, a form with a live `action` still has no URL, and submitting it throws.
+- **A live `action` is now read when the form renders**, like any other attribute. This matters for a component that forwards a prop, `<form action={props.action}>`: a zero-argument function passed to it (`<Send action={() => save()} />`) is called at that read, because a zero-argument function on a component prop is a getter (SW101 reports it). It used to run on submit by accident. Give the function a parameter (`(data) => save()`) or the prop an `on…` name.
+
 ## [2.2.0] — Analysis and Compiles on Several Cores
 
 The analysis and the compiles ran on one thread, one file after another, although a bundler loads all files at once. On cazview (537 files analyzed, 337 compiled) a production build took 12.5 s, of which 0.7 s was Bun; with bun-plugin-sinwan 2.2 it takes 6.2 s, and a dev server's cold start went from 13.2 s to 7.4 s. The output is identical (every file of cazview's `dist/` compared).

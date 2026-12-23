@@ -2047,6 +2047,65 @@ describe("transformJSX", () => {
     expect(button.code).toContain("formAction");
   });
 
+  describe("live form actions", () => {
+    const HEAD = `import { cc } from "sinwan/component";
+import { signal } from "sinwan/reactivity";
+const url = signal("/a");
+`;
+    const bindImports = (code: string) =>
+      code.match(/import\s*\{[^}]*_\$bindAttr[^}]*\}\s*from\s*"sinwan\/renderer\/web"/g) ?? [];
+
+    for (const explicitBindings of [false, true]) {
+      for (const hoist of [false, true]) {
+        const options = { explicitBindings, hoist };
+        const mode = `explicitBindings: ${explicitBindings}, hoist: ${hoist}`;
+
+        it(`marks a live action as a read (${mode})`, () => {
+          const { code } = transformJSX(
+            `${HEAD}export const Page = cc(() => <main><form action={url.value}><p>x</p></form></main>);`,
+            "test.tsx",
+            options,
+          );
+          expectFragment(code, '_$bindAttr("action", () => url.value)');
+          expect(bindImports(code)).toHaveLength(1);
+        });
+
+        it(`marks a live formAction as a read (${mode})`, () => {
+          const { code } = transformJSX(
+            `${HEAD}export const Page = cc((props) => <p><button formAction={props.send}>Go</button><input formAction={url.value} /></p>);`,
+            "test.tsx",
+            options,
+          );
+          expectFragment(code, '_$bindAttr("formAction", () => _$unwrap(props).send)');
+          expectFragment(code, '_$bindAttr("formAction", () => url.value)');
+          expect(bindImports(code)).toHaveLength(1);
+        });
+      }
+    }
+
+    it("leaves functions, signals and other attributes as they were", () => {
+      const { code } = transformJSX(
+        `${HEAD}const save = (data) => {};
+export const Page = cc(() => <><form action={save} /><form action={() => save()} /><form action={url} /><Send action={url.value} /><a href={url.value}>x</a></>);`,
+        "test.tsx",
+        { hoist: false },
+      );
+      expect(code).not.toContain("_$bindAttr");
+      expectFragment(code, "action={() => save()}");
+      expectFragment(code, "<Send action={() => url.value}");
+    });
+
+    it("does not mark or import twice when its output is compiled again", () => {
+      const once = transformJSX(
+        `${HEAD}export const Page = cc(() => <form action={url.value} />);`,
+        "test.tsx",
+      ).code;
+      const twice = transformJSX(once, "test.tsx").code;
+      expect(twice.match(/_\$bindAttr\(/g)).toHaveLength(1);
+      expect(bindImports(twice)).toHaveLength(1);
+    });
+  });
+
   it("hoists input and button with a string formAction", () => {
     const input = transformJSX(
       `const Field = () => <input type="submit" formAction="/save" />;`,
