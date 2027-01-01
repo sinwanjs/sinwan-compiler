@@ -164,8 +164,6 @@ function replaceWithExpression(path: any, expr: t.Expression): void {
     parent.value === path.node
   ) {
     parent.shorthand = false;
-    parent.value = expr;
-    return;
   }
   path.replaceWith(expr);
 }

@@ -2,6 +2,7 @@ import { describe, it, expect } from "bun:test";
 import { parse } from "../src/ast/parse";
 import * as t from "../src/ast/types";
 import { rewriteLiveCcDestructure } from "../src/live-cc-destructure";
+import { transformJSX } from "../src/transform";
 
 function parseModule(code: string) {
   return parse(code, {
@@ -71,5 +72,21 @@ describe("rewriteLiveCcDestructure", () => {
     expect(result).toEqual({ rest: false, spread: false });
     const fn = exportedCcFunction(ast);
     expect(t.isIdentifier(fn.params[0], { name: "props" })).toBe(true);
+  });
+
+  it("follows a default that reads another prop into a shorthand property", () => {
+    const { code } = transformJSX(
+      `
+      import { cc } from "sinwan/component";
+      import { List } from "./list";
+      export const Child = cc(({ look, name = look === "big" ? "B" : "A" }) => (
+        <List given={{ name }} />
+      ));
+    `,
+      "/app/child.tsx",
+    );
+    expect(code).toContain('_$unwrap(props).look === "big"');
+    expect(code).not.toMatch(/(?<!\.)\blook\b/);
+    expect(code).not.toMatch(/\{\s*name\s*\}/);
   });
 });

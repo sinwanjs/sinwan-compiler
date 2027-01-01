@@ -2,6 +2,12 @@
 
 All notable changes to **sinwan-compiler** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com) and sinwan-compiler adheres to [Semantic Versioning](https://semver.org).
 
+## [2.2.2] — Defaults in Shorthand Properties
+
+### Fixed
+
+- **A default that reads another prop broke in a shorthand property.** In `cc(({ look, name = look === "big" ? "B" : "A" }) => <List given={{ name }} />)` the compiler put the default of `name` into the object but left `look` in it as it was, although `look` is no local variable any more, so the page failed with "look is not defined". It is now read from the props, as it already was in `{{ name: name }}` and in `title={name}`.
+
 ## [2.2.1] — Live Form Actions
 
 ### Fixed
